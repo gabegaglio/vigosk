@@ -1223,7 +1223,10 @@
         }
         // Section nodes + names, only while you press (eases in/out).
         // Drawn on the overlay so they glide over the trails cleanly.
-        reveal = lerp(reveal, press.on || root.classList.contains("amb-awake") ? 1 : 0, 1 - Math.exp(-dt * (press.on ? 8 : 3)));
+        // They linger ~4 s after you lift your finger, then fade over ~1 s.
+        const lingering = press.at > 0 && performance.now() - press.at < 4000;
+        const showNodes = press.on || lingering || root.classList.contains("amb-awake");
+        reveal = lerp(reveal, showNodes ? 1 : 0, 1 - Math.exp(-dt * (showNodes ? 8 : 2.2)));
         if (map && reveal > 0.02) {
           const c = overlay();
           c.font = `600 ${Math.round(11.5 * U)}px ${FONT}`; c.textAlign = "center"; c.lineJoin = "round";
@@ -1707,18 +1710,33 @@
     const N = 5, CAP = N * N * N;
     const pts = new Map(), groupCell = new Map();
     let ts = 0, rot = 0, yaw = 0.7, pitch = 0.32, vyaw = 0.06, vpitch = 0;
-    // Map-style camera: fixed perspective, then a screen-space zoom + pan,
-    // so "zoom toward this point" is exact and dragging grabs the structure.
-    let zoom = 1, zoomT = 1, panX = 0, panY = 0, panXT = 0, panYT = 0, hover = null, F = 1;
+    // Fly-to camera: it orbits a target point at distance 4.4 / zoom.
+    // Zooming locks onto the process nearest your fingers / cursor and
+    // the target glides to it, so zooming in really moves you closer to
+    // that node (and its dot grows as you approach). Two fingers slide
+    // the target to roam; a reticle + HUD line show what you're closing
+    // in on and how far away it is.
+    let zoom = 1, zoomT = 1, hover = null, F = 1, focus = null;
+    let tx = 0, ty = 0, tz = 0, mx3 = 0, my3 = 0, mz3 = 0;   // current + manual target (3D)
     let dragAt = -1, dragX = 0, dragY = 0, touchedAt = -1e9, flingYaw = 0, flingPitch = 0;
     // The ambient spin hands control to you while you interact, then
     // eases back in after ~5–9 s of no input.
     const autoK = () => { const idle = (performance.now() - touchedAt) / 1000; return clamp((idle - 5) / 4, 0, 1); };
     const groupsVis = new Map();   // name → {x, y, n, cpu} of visible points (heat clouds)
     function zoomAt(r, x, y) {
-      const z = clamp(zoomT * r, 0.6, 16); r = z / zoomT;
-      panXT = (x - W / 2) - (x - W / 2 - panXT) * r; panYT = (y - H / 2) - (y - H / 2 - panYT) * r;
-      zoomT = z;
+      // Stay locked on the current target while you keep zooming near it;
+      // pointing somewhere clearly different picks a new one.
+      const R = Math.min(W, H) * 0.22;
+      const keep = focus && focus.vis && (focus.sx - x) ** 2 + (focus.sy - y) ** 2 < (R * 1.4) ** 2;
+      if (r > 1 && !keep) { const n = pick(x, y, R); if (n) focus = n; }
+      zoomT = clamp(zoomT * r, 0.6, 14);
+    }
+    // Slide the target in the camera plane by a screen delta (content
+    // follows the fingers). Roaming releases the focused node.
+    function slide(dx, dy) {
+      if (focus) { mx3 = tx; my3 = ty; mz3 = tz; focus = null; }
+      const k = (4.4 / zoom) / F;
+      mx3 -= (cy * dx + sy * sp * dy) * k; my3 -= cp * dy * k; mz3 -= (sy * dx - cy * sp * dy) * k;
     }
     const vp = V.map(() => [0, 0, 0, 0]);
 
@@ -1762,13 +1780,21 @@
       let x = p[0] * ca - p[3] * sa, w = p[0] * sa + p[3] * ca;
       let z = p[2] * cb - w * sb; w = p[2] * sb + w * cb;
       const k = 1.9 / (2.9 - w);
-      x *= k; const y = p[1] * k; z *= k;
+      x = x * k - tx; const y = p[1] * k - ty; z = z * k - tz;
       const x1 = x * cy + z * sy, z1 = -x * sy + z * cy;
       const y2 = y * cp - z1 * sp, z2 = y * sp + z1 * cp;
       const d = distance + z2;
       o[3] = w;
-      if (d < 0.08) { o[2] = -1; return o; }
-      o[0] = W / 2 + panX + x1 / d * F * zoom; o[1] = H / 2 + panY + y2 / d * F * zoom; o[2] = d;
+      if (d < 0.12) { o[2] = -1; return o; }
+      o[0] = W / 2 + x1 / d * F; o[1] = H / 2 + y2 / d * F; o[2] = d;
+      return o;
+    }
+    // A point's 3D position after the 4D turn (what the camera targets).
+    function world(p, o) {
+      const x = p[0] * ca - p[3] * sa; let w = p[0] * sa + p[3] * ca;
+      const z = p[2] * cb - w * sb; w = p[2] * sb + w * cb;
+      const k = 1.9 / (2.9 - w);
+      o[0] = x * k; o[1] = p[1] * k; o[2] = z * k;
       return o;
     }
     function pick(x, y, rad) {
@@ -1782,8 +1808,8 @@
     }
     const tmp = [0, 0, 0, 0], labels = [];
     // Equal-height labels can overlap only in neighbouring bands.
-    // Link accepted boxes by band, preserving the 48-name priority cut.
-    const boxes = Array.from({ length: 48 }, () => ({}));
+    // Link accepted boxes by band, preserving the 160-name priority cut.
+    const boxes = Array.from({ length: 160 }, () => ({}));
     let bands;
     function overlaps(band, x, end, y, h) {
       for (let row = band - 1; row <= band + 1; row++) {
@@ -1800,10 +1826,10 @@
       leave() { procsOn(false); },
       init(w, h) {
         F = Math.min(w, h) * 1.25;
-        bands = new Int8Array(Math.ceil((h + 80) / (13 * U)) + 3);
+        bands = new Int16Array(Math.ceil((h + 80) / (13 * U)) + 3);
         for (const pt of pts.values()) pt.label = null;
       },
-      reset() { zoomT = 1; panXT = panYT = 0; },
+      reset() { zoomT = 1; focus = null; mx3 = my3 = mz3 = 0; },
       // One finger looks around (drag sideways to turn, up/down to tilt,
       // with a little momentum); mouse hover highlights a point. Two
       // fingers: pinch zooms where they are, moving them pans, twisting
@@ -1819,27 +1845,25 @@
       },
       pinch(r, x, y, twist = 0, mx = 0, my = 0) {
         touchedAt = performance.now();
-        zoomAt(r, x, y); zoom = zoomT; panX = panXT += mx; panY = panYT += my;
+        zoomAt(r, x, y);
+        if (mx || my) slide(mx, my);
         yaw += twist;
       },
       wheel(r, x, y) { touchedAt = performance.now(); zoomAt(r, x, y); },
       tap(x, y) {
         touchedAt = performance.now();
-        const hit = pick(x, y, Math.max(16 * U, 6 * U * zoom));
+        const hit = pick(x, y, Math.max(16 * U, (hover && hover.r ? hover.r : 0) + 8 * U));
         if (hit) {
-          // Zoom in on the point and bring it to the middle.
-          openCard(hit.name);
-          zoomAt(Math.max(1, 3.5 / zoomT), hit.sx, hit.sy);
-          panXT += W / 2 - hit.sx; panYT += H / 2 - hit.sy;
+          // Fly to the point and open its card.
+          openCard(hit.name); focus = hit; zoomT = Math.max(zoomT, 4);
           return;
         }
         closeCard();
-        if (pick(x, y, Math.min(W, H) * 0.25)) zoomAt(1.9, x, y);
       },
       frame(c, dt) {
         sync();
-        const ke = 1 - Math.exp(-dt * 4);
-        zoom = lerp(zoom, zoomT, ke); panX = lerp(panX, panXT, ke); panY = lerp(panY, panYT, ke);
+        const ke = 1 - Math.exp(-dt * 3.5);
+        zoom = lerp(zoom, zoomT, ke);
         const ak = autoK();
         rot += dt * 0.16 / zoom ** 1.3 * ak;     // the 4D turn pauses while you look around
         // Releasing a drag throws a little momentum, then it decays into
@@ -1853,7 +1877,12 @@
         vyaw = lerp(vyaw, 0.05 / zoom * ak, 1 - Math.exp(-dt * 1.2)); vpitch *= Math.exp(-dt * 2.5);
         ca = Math.cos(rot); sa = Math.sin(rot); cb = Math.cos(rot * 0.62); sb = Math.sin(rot * 0.62);
         cy = Math.cos(yaw); sy = Math.sin(yaw); cp = Math.cos(pitch); sp = Math.sin(pitch);
-        distance = 4.4;
+        distance = 4.4 / zoom;
+        // Glide the target to the focused node (it may still drift with
+        // the 4D turn), or to wherever you've slid it.
+        if (focus && !pts.has(focus.pid)) focus = null;
+        const goal = focus ? world(focus.p4, tmp) : [mx3, my3, mz3];
+        tx = lerp(tx, goal[0], ke); ty = lerp(ty, goal[1], ke); tz = lerp(tz, goal[2], ke);
 
         clear(c);
         halo(c, PAL.deep, W / 2, H / 2, Math.min(W, H) * 0.7, 0.12);
@@ -1866,7 +1895,6 @@
           c.strokeStyle = rgba(mix(PAL.ice, PAL.accent, (a[3] + b[3] + 2) / 4), 0.42);
           c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); c.stroke();
         }
-        for (const a of vp) if (a[2] > 0) dot(c, a[0], a[1], 2.4 * U, PAL.ice, 0.8);
 
         // Processes, coloured by CPU heat. Busy groups also get a soft
         // heat cloud over their cluster, so hot areas read like a heatmap.
@@ -1880,7 +1908,8 @@
           if (!pt.vis) continue;
           pt.sx = tmp[0]; pt.sy = tmp[1]; pt.z = tmp[2];
           const h = heatOf(pt.cpu), col = HEAT[Math.round(h * (HEAT_STEPS - 1))];
-          const r = clamp((0.016 + h * 0.022) * F * zoom / tmp[2], 0.9 * U, (7 + h * 7) * U);
+          // Real perspective size: a node grows as you fly toward it.
+          const r = clamp((0.016 + h * 0.022) * F / tmp[2], 0.9 * U, 34 * U);
           const fog = clamp(1.6 - tmp[2] / (distance + 1.5), 0.25, 1);
           if (h > 0.15 || pt === hover || (card.name && pt.name === card.name)) halo(c, col, pt.sx, pt.sy, r * 6, (0.2 + h * 0.6) * fog);
           dot(c, pt.sx, pt.sy, r, col, 0.9 * fog);
@@ -1888,28 +1917,40 @@
           if (!g) groupsVis.set(pt.name, (g = { x: 0, y: 0, n: 0, cpu: 0 }));
           g.x += pt.sx; g.y += pt.sy; g.n++; g.cpu += pt.cpu;
           pt.r = r;
-          if (zoom > 1.7 && r > 2.6 * U) labels.push(pt);
+          if (r > 3.4 * U) labels.push(pt);
         }
         for (const [name, g] of groupsVis) {
           if (!g.n) { groupsVis.delete(name); continue; }
           if (g.cpu >= 1) {
             const h = heatOf(g.cpu);
-            halo(c, HEAT[heatIdx(g.cpu)], g.x / g.n, g.y / g.n, (55 + Math.sqrt(g.n) * 20) * U * Math.sqrt(zoom), 0.16 + h * 0.6);
+            halo(c, HEAT[heatIdx(g.cpu)], g.x / g.n, g.y / g.n, (55 + Math.sqrt(g.n) * 20) * U * Math.min(3, Math.sqrt(zoom)), 0.16 + h * 0.6);
           }
           g.x = g.y = g.n = g.cpu = 0;
         }
         c.globalCompositeOperation = "source-over";
         if (hover && hover.vis) { c.strokeStyle = rgba(PAL.bright, 0.8); c.lineWidth = 1.2 * U; c.beginPath(); c.arc(hover.sx, hover.sy, hover.r + 5 * U, 0, TAU); c.stroke(); }
+        // Reticle on the node you're flying toward.
+        if (focus && focus.vis) {
+          const rr = focus.r + 10 * U, t = performance.now() / 1000;
+          c.strokeStyle = rgba(PAL.bright, 0.85); c.lineWidth = 1.4 * U;
+          for (let q = 0; q < 4; q++) {
+            const a0 = q * TAU / 4 + t * 0.6;
+            c.beginPath(); c.arc(focus.sx, focus.sy, rr, a0, a0 + 0.9); c.stroke();
+          }
+        }
 
         // Names once you're close: nearest/busiest first, no overlaps.
         if (labels.length) {
           labels.sort((a, b) => b.r - a.r || b.cpu - a.cpu);
           c.font = `600 ${Math.round(11 * U)}px ${FONT}`; c.textAlign = "left"; c.lineJoin = "round";
-          const alpha = clamp((zoom - 1.7) * 1.2, 0, 1), hgt = 13 * U;
+          const hgt = 13 * U;
           bands.fill(-1);
           let count = 0;
-          c.lineWidth = 3 * U; c.strokeStyle = rgba(PAL.bg, 0.85 * alpha);
+          c.lineWidth = 3 * U;
           for (const pt of labels) {
+            // Names fade in as a dot grows past readable size.
+            const alpha = clamp((pt.r - 3.4 * U) / (2.5 * U), 0, 1);
+            c.strokeStyle = rgba(PAL.bg, 0.85 * alpha);
             if (count >= boxes.length) break;
             const pct = pt.cpu >= 1 ? Math.round(pt.cpu) : 0;
             if (pt.labelName !== pt.name || pt.pct !== pct || !pt.label) {
@@ -1930,10 +1971,14 @@
       hud() {
         let busy = 0;
         for (const pt of pts.values()) if (pt.cpu >= 1) busy++;
+        // How close you are: camera distance to the focused node, in
+        // lattice steps (neighbouring processes sit ~0.34 apart).
+        const near = focus && focus.vis ? `<div class="amb-sub">→ <b>${esc(focus.name)}</b> · ${(focus.z / 0.34).toFixed(1)} steps away</div>` : "";
         return `${heading("TESSERACT")}<div class="amb-sub">${pts.size} processes in 8 cells · ${busy} using CPU · zoom ${zoom.toFixed(1)}×</div>
+          ${near}
           ${heatKey(HEAT)}
-          ${zoomT > 1.05 || Math.abs(panXT) + Math.abs(panYT) > 4 ? `<button class="amb-badge amb-reset" data-amb-action="scene-reset">RESET VIEW</button>` : ""}
-          <div class="amb-hint">Drag to look around · pinch / scroll to zoom where you point · two fingers to move · tap a point to inspect</div>`;
+          ${zoomT > 1.05 || focus || Math.abs(mx3) + Math.abs(my3) + Math.abs(mz3) > 0.01 ? `<button class="amb-badge amb-reset" data-amb-action="scene-reset">RESET VIEW</button>` : ""}
+          <div class="amb-hint">Drag to look around · pinch / scroll toward a process to fly to it · two fingers to roam · tap a point to inspect</div>`;
       },
     };
   })();
