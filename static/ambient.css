@@ -87,9 +87,11 @@
   background: radial-gradient(ellipse closest-side, var(--bg), transparent 180%);
   transition: opacity 0.4s;
 }
+/* One country per row: a narrow column that sits beside the map's
+   right edge on wide strips instead of over Australia. */
 .amb-top {
-  right: var(--amb-x); width: min(41ch, 40vw);
-  display: grid; grid-template-columns: 1fr 1fr; gap: 0 1.5em;
+  right: var(--amb-x); width: min(19ch, 30vw);
+  display: grid; grid-template-columns: 1fr; gap: 0.05em 0;
 }
 .amb-top .amb-cap { grid-column: 1 / -1; }
 .amb-row { display: grid; grid-template-columns: 2.3ch 1fr 4ch; gap: 0.5em; align-items: center; }
