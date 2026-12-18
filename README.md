@@ -24,7 +24,7 @@ A terminal-styled system metrics dashboard for Linux. Renders CPU, memory, GPU, 
 
 ## Contents
 
-- [Install](#install) · [Usage](#usage) · [Keyboard](#keyboard)
+- [Install](#install) · [Make it yours with Claude](#make-it-yours-with-claude) · [Usage](#usage) · [Keyboard](#keyboard)
 - [Multi-node (FLEET)](#multi-node-fleet) — full guide in [docs/MULTINODE.md](docs/MULTINODE.md)
 - [Layouts](#layouts) · [Themes](#themes) · [Graph modes](#graph-modes)
 - [Running as a real kiosk](#running-as-a-real-kiosk-panel-boot) · [Architecture](#architecture) · [Security](#security)
@@ -49,6 +49,20 @@ vigosk
 ```
 
 The terminal switches to the alternate screen buffer (like `btop`), the metrics server starts on `127.0.0.1:8765`, and your browser opens the dashboard (`--kiosk` for fullscreen Chromium). Exit with `Esc` → `QUIT` (or kill the terminal) — the alt-screen restores cleanly.
+
+### Make it yours with Claude
+
+vigosk is built to be tailored. Open the install directory (or this repo) in
+[Claude Code](https://claude.com/claude-code) or another AI coding assistant
+and ask it to *"make vigosk fit my system"*. It will follow
+[AGENTS.md](./AGENTS.md): look at your machine (Proxmox guests, Docker, screen
+size), ask a few questions (theme, layout, weather, what to watch), then set
+everything up through the config API and verify it. A few things to try:
+
+- *"Watch all my Proxmox containers and VMs."*
+- *"Set it up for my 1280×400 touch strip and start on the ambient layout."*
+- *"Add my NAS and second node to the fleet view."*
+- *"Add an ambient scene that shows my Docker containers."*
 
 ### Requirements
 
@@ -184,18 +198,25 @@ Ten built-in layouts, switch with `1`–`9`, `0` or the picker (`L`).
 
 **ambient** — full-screen generative scenes for a screen nobody is reading: tap the screen for the scene dock, or use `←` `→`. Drag a finger (or move the mouse) through any scene to stir it. Every scene draws in the active theme's colours and scales to the screen it's on.
 
+![ambient — NEURAL: each process is a section of the brain, coloured by CPU](docs/screenshots/ambient-neural.png)
+
 | Scene | What it is |
 | ----- | ---------- |
 | **NEURAL** | a brain of ~380 graph nodes cut into one region per busy process group (10–36, whatever is running on *your* machine, grouped by name). Each region glows by its CPU — theme-cool when idle, amber around half a core, red at a full core or more — and fires synapses in proportion. Tap a region for a card with CPU, memory, process count, PIDs, user and a CPU trace; drag to stir the nodes like a fluid. |
 | **THREATS** | a dot-matrix world map with service-coloured arcs, hotspots and a ticker. With the [threat feed](#runtime-settings-kiosk-settings--s) on, recent reports replay between updates without increasing the hourly total. Global targets are illustrative cloud regions. Local fail2ban bans land on HOME when configured. The simulation is clearly labelled. |
 | **FLOW** | a curl-noise aurora where each ribbon belongs to a process: busy processes emit more, faster, redder particles from their own source, labelled for the busiest few. Tap a source to inspect it, drag to swirl. |
-| **WARP** | a flight through a nebula. Network throughput sets the speed. Drag to steer or tap to boost. |
+| **SIGNAL** | a ridgeline waterfall of the machine, one line per second: the peaks are your CPU cores side by side, the left and right shoulders are network download and upload. Drag up/down to tilt. |
+| **TESSERACT** | a slowly turning 4D hypercube holding up to 400 running processes, grouped by name into its eight cells and coloured by CPU. Drag to orbit, pinch / scroll to zoom, tap to dive; names fade in when you're close. Tap a point for its process card. |
 | **SONAR** | a radar sweep over watched containers. Bearing is fixed per host, range shows ping latency and down hosts pulse. Drag to spin the sweep. |
 | **CIPHER** | digital rain whose bright columns spell this machine — process names (white when idle → red when pegging a core; busier ones fall more often), watched hosts and live readouts (CPU, MEM, load, uptime). Tap a process column to inspect it. |
 
 Process scenes read `/api/procs` (per-name groups from the same process sampler the PROCS widget uses, polled every 2 s only while one of them is on screen), so they adapt to whatever the host runs. The ⚙ button top-right opens settings.
 
-Pick **↻ AUTO** in the dock (or press `R`) to rotate scenes every five minutes. Open a scene directly with `?layout=ambient&scene=threats`.
+![ambient — THREATS: live attack origins](docs/screenshots/ambient-threats.png)
+
+![ambient — TESSERACT: every process in a 4D hypercube](docs/screenshots/ambient-tesseract.png)
+
+Pick **↻ AUTO** in the dock (or press `R`) to rotate scenes; the chip next to it sets the interval (1–60 min). Open a scene directly with `?layout=ambient&scene=threats`.
 
 Each layout has its own widget config (slots on/off, order). Reset a layout to defaults via the `↻` on its swatch in the picker (`L`), or via the Widgets modal (`W`) for the active layout.
 

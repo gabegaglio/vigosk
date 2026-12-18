@@ -310,7 +310,7 @@ if [ "$KIOSK" -eq 1 ]; then
   # tears down the metrics server before Chrome can connect, and the
   # window ends up at "refused to connect". A dedicated --user-data-dir
   # forces a fresh, separate process the wrapper can wait on. Same trick
-  # kiosk.sh uses on dev1 with /var/lib/screen-chromium.
+  # kiosk.sh uses on Linux with /var/lib/screen-chromium.
   KIOSK_PROFILE="${TMPDIR:-/tmp}/vigosk-kiosk-profile"
   mkdir -p "$KIOSK_PROFILE"
   CHROMIUM_FLAGS="$CHROMIUM_FLAGS --user-data-dir=$KIOSK_PROFILE"
@@ -320,7 +320,7 @@ if [ "$KIOSK" -eq 1 ]; then
   fi
 
   # On macOS, combining --kiosk with --app=URL renders in chromeless
-  # app-window mode (no tabs, no omnibox) matching dev1's Linux kiosk.
+  # app-window mode (no tabs, no omnibox) matching the Linux kiosk.
   if [ "$OS" = "Darwin" ]; then
     "$BROWSER" $CHROMIUM_FLAGS --app="$URL" >/dev/null 2>&1 || true
   else

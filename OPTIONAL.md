@@ -44,14 +44,14 @@ Nginx terminates the public request and forwards to the local metrics server. No
 
 2. **Allow the hostnames you'll browse with.** The dashboard API only answers
    requests addressed to an IP or `localhost` (this blocks DNS-rebinding
-   attacks). If you'll open the mirror by *name* — e.g. `http://dev1.lan/kiosk/live/`
+   attacks). If you'll open the mirror by *name* — e.g. `http://kiosk.lan/kiosk/live/`
    — add those names to the service:
 
    ```bash
    sudo systemctl edit vigosk-metrics
    # add, then save:
    #   [Service]
-   #   Environment=VIGOSK_ALLOWED_HOSTS=dev1,dev1.lan
+   #   Environment=VIGOSK_ALLOWED_HOSTS=kiosk,kiosk.lan
    sudo systemctl restart vigosk-metrics
    ```
 
