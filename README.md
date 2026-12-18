@@ -186,12 +186,14 @@ Ten built-in layouts, switch with `1`–`9`, `0` or the picker (`L`).
 
 | Scene | What it is |
 | ----- | ---------- |
-| **NEURAL** | an Obsidian-style brain graph of 380 nodes. Hover to highlight connections, drag through the fluid field or tap to fire a cascade. CPU load sets the firing rate. |
+| **NEURAL** | a brain of ~380 graph nodes cut into one region per busy process group (10–36, whatever is running on *your* machine, grouped by name). Each region glows by its CPU — theme-cool when idle, amber around half a core, red at a full core or more — and fires synapses in proportion. Tap a region for a card with CPU, memory, process count, PIDs, user and a CPU trace; drag to stir the nodes like a fluid. |
 | **THREATS** | a dot-matrix world map with service-coloured arcs, hotspots and a ticker. With the [threat feed](#runtime-settings-kiosk-settings--s) on, recent reports replay between updates without increasing the hourly total. Global targets are illustrative cloud regions. Local fail2ban bans land on HOME when configured. The simulation is clearly labelled. |
-| **FLOW** | an aurora of particles riding a curl-noise field. Drag to swirl, tap to burst. |
+| **FLOW** | a curl-noise aurora where each ribbon belongs to a process: busy processes emit more, faster, redder particles from their own source, labelled for the busiest few. Tap a source to inspect it, drag to swirl. |
 | **WARP** | a flight through a nebula. Network throughput sets the speed. Drag to steer or tap to boost. |
 | **SONAR** | a radar sweep over watched containers. Bearing is fixed per host, range shows ping latency and down hosts pulse. Drag to spin the sweep. |
-| **CIPHER** | layers of digital rain with live process and host names in highlighted columns. Tap a column to decode it. |
+| **CIPHER** | digital rain whose bright columns spell this machine — process names (white when idle → red when pegging a core; busier ones fall more often), watched hosts and live readouts (CPU, MEM, load, uptime). Tap a process column to inspect it. |
+
+Process scenes read `/api/procs` (per-name groups from the same process sampler the PROCS widget uses, polled every 2 s only while one of them is on screen), so they adapt to whatever the host runs. The ⚙ button top-right opens settings.
 
 Pick **↻ AUTO** in the dock (or press `R`) to rotate scenes every five minutes. Open a scene directly with `?layout=ambient&scene=threats`.
 

@@ -67,8 +67,34 @@
     PAL.tints = [PAL.accent, PAL.ice, PAL.good, PAL.warn, PAL.crit, PAL.fg];
     FONT = getComputedStyle(document.body).fontFamily || "monospace";
     halos.clear();
+    buildHeat();
   }
   const glow = () => (PAL.light ? "source-over" : "lighter");
+
+  // Usage → colour. Idle reads as the theme's cool ink, half a core as
+  // its warning tone, and a whole core (or more) as red. Themes whose
+  // crit/warn tones aren't really colours (wireframe, e-ink) fall back to
+  // a true red/amber so a hot process is never ambiguous. Ramps are
+  // quantised so halo() can cache one sprite per step.
+  const HEAT_STEPS = 16;
+  let HEAT = [], HEAT_WHITE = [];
+  function buildHeat() {
+    const sat = (c) => Math.max(c[0], c[1], c[2]) - Math.min(c[0], c[1], c[2]);
+    PAL.hot = sat(PAL.crit) > 90 ? PAL.crit : PAL.light ? [196, 28, 40] : [255, 66, 74];
+    PAL.warm = sat(PAL.warn) > 60 ? PAL.warn : PAL.light ? [184, 112, 0] : [255, 178, 52];
+    const ramp = (cool) => Array.from({ length: HEAT_STEPS }, (_, i) => {
+      const t = i / (HEAT_STEPS - 1);
+      return t < 0.5 ? mix(cool, PAL.warm, t * 2) : mix(PAL.warm, PAL.hot, (t - 0.5) * 2);
+    });
+    HEAT = ramp(PAL.accent);
+    PAL.idle = mix(PAL.dim, PAL.bg, 0.35);
+    HEAT_WHITE = ramp(PAL.light ? PAL.fg : PAL.bright);
+  }
+  // cpu is psutil-style: 100 = one full core.
+  const heatOf = (cpu) => clamp(cpu / 100, 0, 1) ** 0.75;
+  const heatIdx = (cpu) => Math.round(heatOf(cpu) * (HEAT_STEPS - 1));
+  const heatKey = (ramp, lo = "idle", hi = "1 core") =>
+    `<div class="amb-heatkey"><span>${lo}</span><i style="background:linear-gradient(90deg,${[0, 5, 10, 15].map((i) => rgba(ramp[i], 1)).join(",")})"></i><span>${hi}</span></div>`;
 
   // Cache the light falloff once per tint. On paper this is a wash of ink.
   const halos = new Map();
@@ -97,9 +123,7 @@
   }
 
   function heading(name, badge = "") {
-    const index = ORDER.indexOf(sceneId) + 1;
-    return `<div class="amb-index">AMBIENT &nbsp; ${String(index).padStart(2, "0")} / ${String(ORDER.length).padStart(2, "0")}</div>
-      <div class="amb-title">${name} ${badge}</div>`;
+    return `<div class="amb-title">${name} ${badge}</div>`;
   }
 
   // Live stats from the shared /api/stats tick.
@@ -109,6 +133,88 @@
     if (typeof _prevTick === "function") _prevTick(s, sm);
     if (s && !s.loading) STATS = s;
   };
+
+  // ── Live process groups (/api/procs) ────────────────────────────
+  // Per-name groups ranked by usage on the server (all "chromium"
+  // workers are one row). Polled only while a process-driven scene is
+  // on screen; `hist` keeps a short CPU trace per name for the card.
+  const PROCS = { groups: [], byName: new Map(), ncpu: 1, memTotal: 0, ts: 0, hist: new Map() };
+  let procTimer = 0;
+  async function pollProcs() {
+    try {
+      const d = await (await fetch("api/procs", { cache: "no-store" })).json();
+      if (!d || !Array.isArray(d.groups)) return;
+      PROCS.groups = d.groups; PROCS.ncpu = d.ncpu || 1; PROCS.memTotal = d.mem_total || 0; PROCS.ts = d.ts || Date.now();
+      PROCS.byName = new Map(d.groups.map((g) => [g.name, g]));
+      for (const g of d.groups) {
+        let h = PROCS.hist.get(g.name);
+        if (!h) PROCS.hist.set(g.name, (h = []));
+        h.push(g.cpu); if (h.length > 60) h.shift();
+      }
+      if (PROCS.hist.size > 160) for (const k of PROCS.hist.keys()) if (!PROCS.byName.has(k)) PROCS.hist.delete(k);
+    } catch (e) { /* keep the last good list */ }
+  }
+  function procsOn(on) {
+    clearInterval(procTimer); procTimer = 0;
+    if (on) { pollProcs(); procTimer = setInterval(pollProcs, 2000); }
+  }
+
+  // Fixed slots (brain regions, flow emitters) with sticky owners: a
+  // process keeps its place while it stays in the top list, and a newly
+  // ranked one takes the free slot that `prefer` lists first.
+  class SlotMap {
+    constructor(k, prefer) {
+      this.slots = Array.from({ length: k }, () => ({ name: null, cpu: 0, mem: 0 }));
+      this.prefer = prefer || this.slots.map((_, i) => i);
+      this.ts = 0;
+    }
+    update(dt) {
+      if (PROCS.ts !== this.ts) {
+        this.ts = PROCS.ts;
+        const top = PROCS.groups.slice(0, this.slots.length).map((g) => g.name);
+        const keep = new Set(top);
+        for (const s of this.slots) if (s.name && !keep.has(s.name)) s.name = null;
+        const owned = new Set(this.slots.map((s) => s.name).filter(Boolean));
+        const free = this.prefer.filter((i) => !this.slots[i].name);
+        for (const name of top) if (!owned.has(name) && free.length) { const s = this.slots[free.shift()]; s.name = name; s.cpu = 0; }
+      }
+      // Ease toward the live numbers so colours breathe, not flicker.
+      const k = 1 - Math.exp(-dt * 2.5);
+      for (const s of this.slots) {
+        const g = s.name && PROCS.byName.get(s.name);
+        s.cpu = lerp(s.cpu, g ? g.cpu : 0, k); s.mem = g ? g.mem : 0;
+      }
+    }
+  }
+
+  // Detail card for one process group — opened by tapping a region,
+  // stream or column; refreshed with the HUD while it stays open.
+  const card = { name: null, at: 0 };
+  const cardEl = document.createElement("div");
+  cardEl.className = "amb-card"; cardEl.hidden = true;
+  root.appendChild(cardEl);
+  function openCard(name) { card.name = name; card.at = performance.now(); renderCard(); }
+  function closeCard() { card.name = null; cardEl.hidden = true; }
+  function renderCard() {
+    if (!card.name) return;
+    if (performance.now() - card.at > 20000) { closeCard(); return; }
+    const g = PROCS.byName.get(card.name), hist = PROCS.hist.get(card.name) || [];
+    const col = g ? HEAT[heatIdx(g.cpu)] : PAL.dim;
+    const mb = g && PROCS.memTotal ? (g.mem / 100) * PROCS.memTotal / 1048576 : 0;
+    const max = Math.max(100, ...hist);
+    const pts = hist.map((v, i) => `${(i / Math.max(1, hist.length - 1) * 100).toFixed(1)},${(30 - v / max * 28).toFixed(1)}`).join(" ");
+    cardEl.innerHTML = `<button class="amb-card-x" data-amb-action="close-card" aria-label="Close">×</button>
+      <div class="amb-cap">PROCESS</div>
+      <div class="amb-card-name" style="color:${rgba(col, 1)}">${esc(card.name)}</div>
+      ${g ? `<div class="amb-card-row"><span>CPU</span><b>${g.cpu.toFixed(1)}%</b><span class="amb-dim">${(g.cpu / PROCS.ncpu).toFixed(1)}% of ${PROCS.ncpu} cores</span></div>
+      <div class="amb-card-meter"><i style="width:${(heatOf(g.cpu) * 100).toFixed(0)}%;background:${rgba(col, 1)}"></i></div>
+      <div class="amb-card-row"><span>MEM</span><b>${g.mem.toFixed(1)}%</b><span class="amb-dim">${mb >= 1024 ? (mb / 1024).toFixed(1) + " GB" : mb.toFixed(0) + " MB"}</span></div>
+      <div class="amb-card-row"><span>PROCS</span><b>${g.n}</b><span class="amb-dim">pid ${g.pids.map((x) => esc(x)).join(" ")}</span></div>
+      <div class="amb-card-row"><span>USER</span><b>${g.users.map((u) => esc(u)).join(", ") || "—"}</b><span></span></div>
+      ${hist.length > 1 ? `<svg class="amb-spark" viewBox="0 0 100 30" preserveAspectRatio="none"><polyline points="${pts}" fill="none" stroke="${rgba(col, 1)}" stroke-width="1.4" vector-effect="non-scaling-stroke"/></svg>` : ""}`
+      : `<div class="amb-sub">no longer among the busiest processes</div>`}`;
+    cardEl.hidden = false;
+  }
 
   // ── 3D simplex noise (Gustavson), seeded once ───────────────────
   const noise3 = (() => {
@@ -301,8 +407,46 @@
       }
     }
 
+    // ── Process regions ────────────────────────────────────────────
+    // The brain is cut into one Voronoi region per busy process group
+    // (10–36, whatever this machine has). Seeds come from farthest-point
+    // sampling so regions are even; the biggest free region goes to the
+    // busiest newcomer. Region colour = that process's CPU heat.
+    let map = null, regions = [], hoverSlot = -1;
+    function partition(k) {
+      const seeds = [nodes.reduce((b, n) => (n.hx ** 2 + n.hy ** 2 < b.hx ** 2 + b.hy ** 2 ? n : b))];
+      const dist = nodes.map((n) => (n.hx - seeds[0].hx) ** 2 + (n.hy - seeds[0].hy) ** 2);
+      while (seeds.length < k) {
+        let far = 0;
+        for (let i = 1; i < nodes.length; i++) if (dist[i] > dist[far]) far = i;
+        const f = nodes[far]; seeds.push(f);
+        nodes.forEach((n, i) => { dist[i] = Math.min(dist[i], (n.hx - f.hx) ** 2 + (n.hy - f.hy) ** 2); });
+      }
+      regions = seeds.map(() => ({ nodes: [], hx: 0, hy: 0, r: 0, sx: 0, sy: 0 }));
+      for (const n of nodes) {
+        let best = 0, bd = Infinity;
+        seeds.forEach((sd, i) => { const d = (n.hx - sd.hx) ** 2 + (n.hy - sd.hy) ** 2; if (d < bd) { bd = d; best = i; } });
+        n.slot = best; regions[best].nodes.push(n);
+      }
+      for (const r of regions) {
+        r.hx = r.nodes.reduce((a, n) => a + n.hx, 0) / r.nodes.length;
+        r.hy = r.nodes.reduce((a, n) => a + n.hy, 0) / r.nodes.length;
+        r.r = Math.sqrt(r.nodes.reduce((a, n) => a + (n.hx - r.hx) ** 2 + (n.hy - r.hy) ** 2, 0) / r.nodes.length);
+      }
+      const bySize = regions.map((r, i) => i).sort((a, b) => regions[b].nodes.length - regions[a].nodes.length);
+      map = new SlotMap(k, bySize);
+    }
+    const slotOf = (n) => (map && n.slot != null ? map.slots[n.slot] : null);
+    const colOf = (n) => {
+      const sl = slotOf(n);
+      if (!sl) return PAL.tints[n.lobe];
+      return sl.name ? HEAT[heatIdx(sl.cpu)] : PAL.idle;
+    };
+
     return {
       label: "NEURAL",
+      enter() { procsOn(true); },
+      leave() { procsOn(false); },
       init(w, h) {
         if (!nodes.length) build();
         scale = Math.min(w / 2.24, h / 1.77); cx = w / 2; cy = h / 2 - scale * 0.025;
@@ -315,14 +459,36 @@
       stir(x, y, vx, vy) {
         fluid.inject(x / W, y / H, clamp(vx / W, -2, 2), clamp(vy / H, -2, 2), 0.26 * scale / W);
         hover = nearest(x, y, Math.max(24 * DPR, scale * 0.07)); focus = 1.6;
+        hoverSlot = hover >= 0 && map ? nodes[hover].slot : -1;
         aimX = x / W - 0.5; aimY = y / H - 0.5;
       },
-      tap(x, y) { hover = nearest(x, y, Infinity); focus = 1.2; fire(nodes[hover], 1.35); },
+      tap(x, y) {
+        const i = nearest(x, y, scale * 0.16);
+        if (i < 0) { closeCard(); return; }
+        hover = i; focus = 1.2; fire(nodes[i], 1.35);
+        const sl = slotOf(nodes[i]);
+        if (sl && sl.name) openCard(sl.name); else closeCard();
+      },
       frame(c, dt, t) {
         fluid.step(dt);
+        if (!map && PROCS.groups.length) partition(clamp(PROCS.groups.length, 10, 36));
+        if (map) map.update(dt);
+
+        // Each region fires in proportion to its own CPU; a quiet
+        // machine still ticks over so the brain never looks dead.
+        let total = 0;
+        if (map) for (const sl of map.slots) total += sl.name ? Math.min(sl.cpu, 200) + 1.5 : 0;
         const cpu = STATS && STATS.cpu ? STATS.cpu.avg : 15;
-        spawnAcc += dt * (1.6 + cpu * 0.055);
-        while (spawnAcc >= 1) { spawnAcc--; fire(nodes[(Math.random() * nodes.length) | 0], 0.92); }
+        spawnAcc += dt * (map ? 1.4 + total * 0.045 : 1.6 + cpu * 0.055);
+        while (spawnAcc >= 1) {
+          spawnAcc--;
+          if (map && total > 0) {
+            let r = Math.random() * total, i = 0;
+            for (; i < map.slots.length; i++) { const sl = map.slots[i]; if (sl.name) { r -= Math.min(sl.cpu, 200) + 1.5; if (r <= 0) break; } }
+            const pool = regions[Math.min(i, regions.length - 1)].nodes;
+            fire(pool[(Math.random() * pool.length) | 0], 0.92);
+          } else fire(nodes[(Math.random() * nodes.length) | 0], 0.92);
+        }
         focus = Math.max(0, focus - dt);
         const f = Math.min(1, focus * 2), target = nodes[hover];
         yaw = lerp(yaw, 0.115 * Math.sin(t * 0.31) + f * aimX * 0.26, 1 - Math.exp(-dt * 3));
@@ -330,6 +496,7 @@
 
         // Spring home through the fluid, then project once per node.
         const damp = Math.exp(-dt * 4), turn = Math.cos(yaw);
+        for (const r of regions) { r.sx = 0; r.sy = 0; }
         for (const n of nodes) {
           fluid.sample(n.sx / W, n.sy / H, tmp2);
           const hx = n.hx + noise3(n.hx * 2, n.hy * 2, t * 0.1) * 0.023;
@@ -341,7 +508,9 @@
           n.sy = cy + (n.y + n.z * tilt) * scale;
           n.flash *= Math.exp(-dt * 2.4);
           n.near = target && (target === n || target.adj.includes(n)) ? f : 0;
+          if (map) { const r = regions[n.slot]; r.sx += n.sx; r.sy += n.sy; }
         }
+        for (const r of regions) { r.sx /= r.nodes.length; r.sy /= r.nodes.length; }
 
         c.drawImage(backdrop, 0, 0);
         for (let i = 0; i < 180; i++) {
@@ -353,22 +522,49 @@
           c.fillRect(x, y, size, size);
         }
 
-        // Batch by tint, with a separate stroke for the cortical rim.
-        for (let l = 0; l <= 6; l++) {
+        // Heat clouds under the wiring — the "heatmap" read of the brain.
+        const sel = card.name;
+        if (map) {
+          c.globalCompositeOperation = glow();
+          map.slots.forEach((sl, i) => {
+            if (!sl.name) return;
+            const r = regions[i], h = heatOf(sl.cpu), on = sl.name === sel || i === hoverSlot;
+            halo(c, HEAT[heatIdx(sl.cpu)], r.sx, r.sy, (r.r * 2.4 + 0.05) * scale, 0.1 + h * 0.5 + (on ? 0.25 : 0));
+          });
+          c.globalCompositeOperation = "source-over";
+        }
+
+        // Edges batched by colour: inside a region they take its heat;
+        // between regions (and the cortical rim) they stay neutral.
+        const groups = new Map();
+        for (const e of edges) {
+          const same = map && e.a.slot === e.b.slot;
+          const key = same ? colOf(e.a) : e.rim ? PAL.ice : map ? PAL.dim : PAL.tints[e.a.lobe];
+          let list = groups.get(key); if (!list) groups.set(key, (list = []));
+          list.push(e);
+        }
+        for (const [col, list] of groups) {
           c.beginPath();
-          for (const e of edges) {
-            if ((e.rim ? 6 : e.a.lobe) !== l) continue;
-            c.moveTo(e.a.sx, e.a.sy); c.lineTo(e.b.sx, e.b.sy);
-          }
-          c.lineWidth = (l === 6 ? 1.45 : 0.9) * U;
-          c.strokeStyle = rgba(l === 6 ? PAL.ice : PAL.tints[l], (l === 6 ? 0.58 : 0.34) * (target ? 1 - f * 0.46 : 1));
+          for (const e of list) { c.moveTo(e.a.sx, e.a.sy); c.lineTo(e.b.sx, e.b.sy); }
+          const rim = col === PAL.ice;
+          c.lineWidth = (rim ? 1.45 : 0.95) * U;
+          c.strokeStyle = rgba(col, (rim ? 0.5 : col === PAL.dim ? 0.2 : 0.42) * (target ? 1 - f * 0.4 : 1));
           c.stroke();
+        }
+        // Selected / hovered region gets a bright outline of its wiring.
+        if (map) {
+          const hi = map.slots.findIndex((sl) => sl.name && sl.name === sel);
+          for (const idx of new Set([hi, hoverSlot])) {
+            if (idx < 0) continue;
+            c.beginPath();
+            for (const e of edges) if (e.a.slot === idx && e.b.slot === idx) { c.moveTo(e.a.sx, e.a.sy); c.lineTo(e.b.sx, e.b.sy); }
+            c.strokeStyle = rgba(PAL.bright, idx === hi ? 0.75 : 0.45); c.lineWidth = 1.6 * U; c.stroke();
+          }
         }
         if (target && f) {
           c.beginPath();
           for (const b of target.adj) { c.moveTo(target.sx, target.sy); c.lineTo(b.sx, b.sy); }
           c.strokeStyle = rgba(PAL.bright, 0.9 * f); c.lineWidth = 2 * U; c.stroke();
-          c.beginPath(); c.arc(target.sx, target.sy, 15 * U, 0, TAU); c.stroke();
         }
         c.globalCompositeOperation = glow();
         for (let i = pulses.length - 1; i >= 0; i--) {
@@ -379,26 +575,47 @@
             if (b.flash < 0.2 && p.energy > 0.26) fire(b, p.energy, a);
             continue;
           }
-          const x = lerp(a.sx, b.sx, p.t), y = lerp(a.sy, b.sy, p.t), col = PAL.tints[b.lobe];
+          const x = lerp(a.sx, b.sx, p.t), y = lerp(a.sy, b.sy, p.t), col = colOf(b);
           const tail = Math.max(0, p.t - 0.62);
           c.strokeStyle = rgba(col, p.energy); c.lineWidth = 1.8 * U;
           c.beginPath(); c.moveTo(lerp(a.sx, b.sx, tail), lerp(a.sy, b.sy, tail)); c.lineTo(x, y); c.stroke();
           halo(c, col, x, y, 14 * U, p.energy); dot(c, x, y, 1.8 * U, PAL.bright, 0.95);
         }
         for (const n of nodes) {
-          const col = PAL.tints[n.lobe], light = Math.min(1, n.flash + n.near);
-          const r = (1.7 + 0.095 * (Math.min(n.adj.length, 10) - 2) ** 2 + light * 2 + 0.24 * Math.sin(t * 1.4 + n.ph)) * U;
+          const col = colOf(n), light = Math.min(1, n.flash + n.near);
+          const sl = slotOf(n), hot = sl && sl.name ? heatOf(sl.cpu) : 0;
+          const r = (1.7 + 0.095 * (Math.min(n.adj.length, 10) - 2) ** 2 + light * 2 + hot * 1.2 + 0.24 * Math.sin(t * 1.4 + n.ph)) * U;
           if (light > 0.05 || r > 3 * U) halo(c, col, n.sx, n.sy, r * (5 + light * 5), 0.26 + light * 0.63);
           dot(c, n.sx, n.sy, r, col, Math.min(1, 0.76 + n.z * 0.5 + light));
           if (light > 0.1) dot(c, n.sx, n.sy, r * 0.78, PAL.bright, light);
         }
+        c.globalCompositeOperation = "source-over";
+
+        // Labels: the busiest few regions, plus whatever is hovered/open.
+        if (map) {
+          const ranked = map.slots.map((sl, i) => [sl, i]).filter(([sl]) => sl.name).sort((a, b) => b[0].cpu - a[0].cpu);
+          const show = new Set(ranked.slice(0, W / U > 1100 ? 6 : 4).map(([, i]) => i));
+          ranked.forEach(([sl, i]) => { if (sl.name === sel || i === hoverSlot) show.add(i); });
+          c.font = `600 ${Math.round(11.5 * U)}px ${FONT}`; c.textAlign = "center"; c.lineJoin = "round";
+          for (const i of show) {
+            const sl = map.slots[i], r = regions[i];
+            const txt = `${sl.name} ${sl.cpu >= 10 ? sl.cpu.toFixed(0) : sl.cpu.toFixed(1)}%`;
+            c.lineWidth = 3.5 * U; c.strokeStyle = rgba(PAL.bg, 0.85); c.strokeText(txt, r.sx, r.sy - 6 * U);
+            c.fillStyle = rgba(mix(HEAT[heatIdx(sl.cpu)], PAL.bright, 0.35), 0.95); c.fillText(txt, r.sx, r.sy - 6 * U);
+          }
+          c.textAlign = "start";
+        }
       },
       hud() {
-        const cpu = STATS && STATS.cpu ? STATS.cpu.avg : null;
+        const s = STATS;
+        const up = s && s.uptime ? `${Math.floor(s.uptime / 86400)}d ${Math.floor(s.uptime % 86400 / 3600)}h` : "";
+        const busiest = map ? map.slots.filter((sl) => sl.name).sort((a, b) => b.cpu - a.cpu)[0] : null;
         return `${heading("NEURAL")}
-          <div class="amb-sub">${nodes.length} nodes · ${edges.length} synapses</div>
-          <div class="amb-sub">${pulses.length} in flight${cpu != null ? ` · CPU ${cpu.toFixed(0)}%` : ""}</div>
-          <div class="amb-hint">Drag to stir · Tap to fire</div>`;
+          <div class="amb-sub">${s ? esc(s.host || "") : ""}${map ? ` · ${map.slots.filter((sl) => sl.name).length} processes mapped` : " · mapping processes…"}</div>
+          <div class="amb-sub">${s && s.cpu ? `CPU ${s.cpu.avg.toFixed(0)}%` : ""}${s && s.mem ? ` · MEM ${s.mem.percent.toFixed(0)}%` : ""}${s && s.load ? ` · load ${s.load[0].toFixed(2)}` : ""}${up ? ` · up ${up}` : ""}</div>
+          ${busiest ? `<div class="amb-sub">busiest: <b style="color:${rgba(HEAT[heatIdx(busiest.cpu)], 1)}">${esc(busiest.name)}</b> ${busiest.cpu.toFixed(1)}%</div>` : ""}
+          ${heatKey(HEAT)}
+          <div class="amb-hint">Tap a region to inspect · drag to stir</div>`;
       },
     };
   })();
@@ -694,26 +911,76 @@
   })();
 
   // ══════════════════════════════════════════════════════════════
-  // FLOW — curl-noise aurora of particle trails. Drag to swirl.
+  // FLOW — curl-noise aurora where every ribbon belongs to a process:
+  // busy processes emit more, faster, redder particles. Drag to swirl.
   // ══════════════════════════════════════════════════════════════
   const flow = (() => {
-    let particles = [], fluid, field, buckets, cols, scroll = 0, fadeTime = 0;
-    const spawn = (p) => {
-      p.x = rand(0, W); p.y = rand(0, H); p.life = rand(4, 12); p.age = 0;
-      p.speed = rand(0.7, 1.25); p.layer = Math.random() < 0.23 ? 1 : 0;
-    };
+    let particles = [], fluid, field, buckets, scroll = 0, fadeTime = 0, map = null, ems = [], hoverEm = -1;
+    const LEVELS = 8;  // heat buckets per depth layer
+    // Spawn at a process's emitter, weighted by its CPU (memory adds a
+    // little so big idle daemons still trickle). Before the first
+    // /api/procs answer everything spawns at random, uncoloured.
+    function spawn(p) {
+      p.life = rand(4, 12); p.age = 0; p.layer = Math.random() < 0.23 ? 1 : 0; p.slot = -1;
+      let total = 0;
+      if (map) for (const sl of map.slots) if (sl.name) total += sl.cpu + 1.2 + sl.mem * 0.4;
+      // ~30 % stay ambient (uncoloured, anywhere) so the whole screen flows.
+      if (total > 0 && Math.random() > 0.3) {
+        let r = Math.random() * total, i = 0;
+        for (; i < map.slots.length; i++) { const sl = map.slots[i]; if (sl.name && (r -= sl.cpu + 1.2 + sl.mem * 0.4) <= 0) break; }
+        i = Math.min(i, map.slots.length - 1);
+        const e = ems[i], a = rand(0, TAU), d = Math.sqrt(Math.random()) * e.spread;
+        p.x = e.x + Math.cos(a) * d; p.y = e.y + Math.sin(a) * d; p.slot = i;
+        p.speed = rand(0.7, 1.15) * (1 + heatOf(map.slots[i].cpu) * 0.9);
+      } else { p.x = rand(0, W); p.y = rand(0, H); p.speed = rand(0.7, 1.25); }
+    }
+    // Emitter sites by best-candidate sampling: evenly spread, never on
+    // the HUD corner, stable for the session.
+    function place(k) {
+      ems = [];
+      const m = Math.min(W, H);
+      for (let i = 0; i < k; i++) {
+        let best = null, bd = -1;
+        for (let t = 0; t < 30; t++) {
+          const x = rand(0.08, 0.92) * W, y = rand(0.16, 0.86) * H;
+          if (x < W * 0.3 && y < H * 0.32) continue;
+          const d = ems.reduce((a, e) => Math.min(a, (e.x - x) ** 2 + (e.y - y) ** 2), Infinity);
+          if (d > bd) { bd = d; best = { x, y }; }
+        }
+        best.spread = m * 0.07; ems.push(best);
+      }
+    }
+    function ensureMap() {
+      if (map || !PROCS.groups.length) return;
+      const k = clamp(Math.round(W * H / (DPR * DPR * 95000)), 6, 18);
+      place(Math.min(k, PROCS.groups.length));
+      map = new SlotMap(ems.length);
+    }
+    function nearestEm(x, y, rad) {
+      let best = -1, bd = rad * rad;
+      ems.forEach((e, i) => { const d = (e.x - x) ** 2 + (e.y - y) ** 2; if (d < bd && map.slots[i].name) { bd = d; best = i; } });
+      return best;
+    }
     return {
       label: "FLOW", trails: true,
+      enter() { procsOn(true); },
+      leave() { procsOn(false); },
       init(w, h) {
+        map = null; ems = [];
         const n = clamp(Math.round(w * h / (620 * DPR * DPR)), 1200, 3000);
         particles = Array.from({ length: n }, () => { const p = {}; spawn(p); p.age = rand(0, p.life); return p; });
         fluid = new Fluid(48, clamp(Math.round(48 * h / w), 22, 96));
         field = new Fluid(Math.ceil(w / (22 * U)), Math.ceil(h / (22 * U)));
-        cols = [PAL.good, mix(PAL.good, PAL.accent, 0.5), PAL.accent, PAL.ice, PAL.warn, PAL.crit];
-        buckets = Array.from({ length: cols.length * 2 }, () => []);
+        buckets = Array.from({ length: LEVELS * 2 + 2 }, () => []);
       },
-      stir(x, y, vx, vy) { fluid.inject(x / W, y / H, vx / W, vy / H, 145 * U / W); },
+      stir(x, y, vx, vy) {
+        fluid.inject(x / W, y / H, vx / W, vy / H, 145 * U / W);
+        hoverEm = map ? nearestEm(x, y, Math.min(W, H) * 0.08) : -1;
+      },
       tap(x, y) {
+        const i = map ? nearestEm(x, y, Math.min(W, H) * 0.12) : -1;
+        if (i >= 0) { openCard(map.slots[i].name); return; }
+        closeCard();
         // Offset the impulses from the centre so they don't cancel.
         for (let a = 0; a < TAU; a += TAU / 16) {
           const dx = Math.cos(a) * U / W, dy = Math.sin(a) * U / H;
@@ -721,6 +988,8 @@
         }
       },
       frame(c, dt) {
+        ensureMap();
+        if (map) map.update(dt);
         fluid.step(dt); scroll += dt * 0.065;
         // Tiny alpha steps round to grey on an 8-bit paper background.
         // Accumulate a few milliseconds before applying each wash.
@@ -729,13 +998,10 @@
           c.fillStyle = rgba(PAL.bg, 1 - Math.exp(-fadeTime * (PAL.light ? 2.5 : 1.8)));
           c.fillRect(0, 0, W, H); fadeTime = 0;
         }
-        // Sample one stream function per grid point. Finite differences
-        // give the curl and a second, slower field colours whole ribbons.
-        const { c: nx, r: ny, u, v, u2, v2 } = field;
-        for (let y = 0, k = 0; y < ny; y++) for (let x = 0; x < nx; x++, k++) {
-          u2[k] = noise3(x * 0.038, y * 0.038, scroll);
-          v2[k] = noise3(x * 0.021, y * 0.021, scroll * 0.6 + 6);
-        }
+        // One stream function per grid point; finite differences give
+        // the curl, so ribbons swirl without ever clumping.
+        const { c: nx, r: ny, u, v, u2 } = field;
+        for (let y = 0, k = 0; y < ny; y++) for (let x = 0; x < nx; x++, k++) u2[k] = noise3(x * 0.038, y * 0.038, scroll);
         for (let y = 0, k = 0; y < ny; y++) for (let x = 0; x < nx; x++, k++) {
           u[k] = u2[y < ny - 1 ? k + nx : k] - u2[y ? k - nx : k];
           v[k] = u2[x ? k - 1 : k] - u2[x < nx - 1 ? k + 1 : k];
@@ -743,7 +1009,6 @@
         for (const b of buckets) b.length = 0;
         for (const p of particles) {
           const x = p.x / W, y = p.y / H;
-          const hue = field._sample(v2, x * (nx - 1), y * (ny - 1));
           const speed = 1150 * U * p.speed;
           field.sample(x, y, tmp2);
           const dx = tmp2[0] * speed, dy = tmp2[1] * speed;
@@ -751,23 +1016,44 @@
           p.px = p.x; p.py = p.y;
           p.x += (dx + tmp2[0] * W) * dt; p.y += (dy + tmp2[1] * H) * dt;
           p.age += dt;
-          if (p.age > p.life || p.x < -5 || p.y < -5 || p.x > W + 5 || p.y > H + 5) { spawn(p); continue; }
-          buckets[clamp(Math.floor(2.7 + hue * 3.7), 0, 5) + p.layer * cols.length].push(p);
+          if (p.age > p.life || p.x < -5 || p.y < -5 || p.x > W + 5 || p.y > H + 5) { spawn(p); p.px = p.x; p.py = p.y; continue; }
+          const sl = map && p.slot >= 0 ? map.slots[p.slot] : null;
+          const lvl = sl ? (sl.name ? Math.round(heatOf(sl.cpu) * (LEVELS - 1)) : -1) : 0;
+          buckets[lvl < 0 ? LEVELS * 2 + p.layer : lvl + p.layer * LEVELS].push(p);
         }
         c.globalCompositeOperation = glow();
         buckets.forEach((b, i) => {
-          const col = cols[i % cols.length], front = i >= cols.length;
+          if (!b.length) return;
+          const idle = i >= LEVELS * 2, front = idle ? i === LEVELS * 2 + 1 : i >= LEVELS;
+          const col = idle ? PAL.idle : HEAT[Math.round((i % LEVELS) / (LEVELS - 1) * (HEAT_STEPS - 1))];
           c.beginPath();
           for (const p of b) { c.moveTo(p.px, p.py); c.lineTo(p.x, p.y); }
-          if (front) {
-            c.lineWidth = 8 * U; c.strokeStyle = rgba(col, PAL.light ? 0.04 : 0.095); c.stroke();
-          }
+          if (front) { c.lineWidth = 8 * U; c.strokeStyle = rgba(col, PAL.light ? 0.04 : 0.095); c.stroke(); }
           c.lineWidth = (front ? 1.85 : 1.05) * U;
           c.strokeStyle = rgba(col, (front ? 0.96 : 0.55) * (PAL.light ? 0.68 : 1)); c.stroke();
         });
+        c.globalCompositeOperation = "source-over";
+
+        // Emitters: a core per process, labelled for the busiest few.
+        if (map) {
+          const ranked = map.slots.map((sl, i) => [sl, i]).filter(([sl]) => sl.name).sort((a, b) => b[0].cpu - a[0].cpu);
+          const labelled = new Set(ranked.slice(0, W / U > 1100 ? 7 : 4).map(([, i]) => i));
+          c.font = `600 ${Math.round(11 * U)}px ${FONT}`; c.textAlign = "center"; c.lineJoin = "round";
+          for (const [sl, i] of ranked) {
+            const e = ems[i], col = HEAT[heatIdx(sl.cpu)], on = sl.name === card.name || i === hoverEm;
+            dot(c, e.x, e.y, (2.2 + heatOf(sl.cpu) * 2.5) * U, mix(col, PAL.bright, 0.4), 0.9);
+            if (on) { c.strokeStyle = rgba(PAL.bright, 0.8); c.lineWidth = 1.4 * U; c.beginPath(); c.arc(e.x, e.y, 14 * U, 0, TAU); c.stroke(); }
+            if (!labelled.has(i) && !on) continue;
+            const txt = `${sl.name} ${sl.cpu >= 10 ? sl.cpu.toFixed(0) : sl.cpu.toFixed(1)}%`;
+            c.lineWidth = 3.5 * U; c.strokeStyle = rgba(PAL.bg, 0.9); c.strokeText(txt, e.x, e.y - 10 * U);
+            c.fillStyle = rgba(mix(col, PAL.bright, 0.35), 0.95); c.fillText(txt, e.x, e.y - 10 * U);
+          }
+          c.textAlign = "start";
+        }
       },
-      hud: () => `${heading("FLOW")}<div class="amb-sub">Curl noise · ${particles.length} particles</div>
-        <div class="amb-hint">Drag to swirl · Tap to burst</div>`,
+      hud: () => `${heading("FLOW")}<div class="amb-sub">${map ? `${map.slots.filter((sl) => sl.name).length} process streams · flow share = CPU` : "waiting for processes…"}</div>
+        ${heatKey(HEAT)}
+        <div class="amb-hint">Tap a stream to inspect · drag to swirl</div>`,
     };
   })();
 
@@ -1008,37 +1294,65 @@
   })();
 
   // ══════════════════════════════════════════════════════════════
-  // CIPHER — digital rain. Some columns spell live data: top process
-  // names and watched host names, so the noise is this machine.
+  // CIPHER — digital rain. Bright columns spell this machine: process
+  // names (white when idle → red when pegging a core, busier ones fall
+  // more often), watched hosts and a few live readouts.
   // ══════════════════════════════════════════════════════════════
   const cipher = (() => {
     const GLYPHS = "0123456789ABCDEFZXVYHΛΨΣΔΩπμλΓΦ:<>=+*%#?{}[]";
     let cols = [], fs = 18, wind = 0, windX = -1;
-    const words = () => {
-      const w = [];
-      if (STATS && Array.isArray(STATS.procs_top)) STATS.procs_top.forEach((p) => p.name && w.push(p.name.toUpperCase()));
-      if (STATS && STATS.containers && Array.isArray(STATS.containers.list)) STATS.containers.list.forEach((h) => h.name && w.push(h.name.toUpperCase()));
-      if (STATS && STATS.host) w.push(String(STATS.host).toUpperCase());
-      return w.length ? w : ["VIGOSK"];
-    };
-    function decode(col) {
-      const names = words();
-      col.word = names[(Math.random() * names.length) | 0].slice(0, 24);
+    // Weighted pool: {text, proc?, host?, w}. Rebuilt per pick; tiny.
+    function words() {
+      const w = [], st = STATS;
+      const groups = PROCS.groups.length ? PROCS.groups : (st && Array.isArray(st.procs_top) ? st.procs_top : []);
+      for (const g of groups.slice(0, 32)) {
+        if (!g.name) continue;
+        const pct = g.cpu >= 1 ? ` ${g.cpu.toFixed(0)}%` : "";
+        w.push({ text: g.name.toUpperCase() + pct, proc: g.name, w: 1 + Math.min(g.cpu, 200) * 0.12 });
+      }
+      if (st && st.containers && Array.isArray(st.containers.list)) for (const h of st.containers.list) {
+        if (h.name) w.push({ text: h.name.toUpperCase() + (h.up === false ? " DOWN" : ""), host: h, w: 0.35 });
+      }
+      if (st) {
+        if (st.host) w.push({ text: String(st.host).toUpperCase(), w: 0.5 });
+        if (st.cpu) w.push({ text: `CPU ${st.cpu.avg.toFixed(0)}%`, w: 0.4 });
+        if (st.mem) w.push({ text: `MEM ${st.mem.percent.toFixed(0)}%`, w: 0.4 });
+        if (st.load) w.push({ text: `LOAD ${st.load[0].toFixed(2)}`, w: 0.3 });
+        if (st.uptime) w.push({ text: `UP ${Math.floor(st.uptime / 86400)}D`, w: 0.25 });
+        if (st.procs) w.push({ text: `${st.procs} PROCS`, w: 0.25 });
+      }
+      return w.length ? w : [{ text: "VIGOSK", w: 1 }];
+    }
+    function decode(col, only) {
+      const pool = only ? [only] : words();
+      let r = Math.random() * pool.reduce((a, x) => a + x.w, 0), pick = pool[0];
+      for (const x of pool) if ((r -= x.w) <= 0) { pick = x; break; }
+      col.entry = pick; col.word = pick.text.slice(0, 28);
       col.start = Math.max(0, Math.floor(col.y));
       col.len = Math.max(col.len, col.word.length + 4);
+    }
+    // Live colour for a decoded word — re-read every frame so a column
+    // already on screen reddens if its process spikes.
+    function wordCol(e) {
+      if (!e) return PAL.warn;
+      if (e.proc) { const g = PROCS.byName.get(e.proc); return HEAT_WHITE[heatIdx(g ? g.cpu : 0)]; }
+      if (e.host) return e.host.up === false ? PAL.hot : PAL.good;
+      return PAL.accent;
     }
     function reset(col, top) {
       col.y = top ? rand(-8, 0) : rand(-3, H / col.size + 6);
       col.sp = col.far ? rand(4, 10) : rand(8, 21);
       col.len = Math.floor(rand(10, 26)); col.seed = Math.floor(rand(0, 65535));
-      col.word = null;
-      if (!col.far && Math.random() < 0.32) {
+      col.word = null; col.entry = null;
+      if (!col.far && Math.random() < 0.38) {
         decode(col);
         if (top) col.start = Math.floor(rand(0, Math.max(1, H / fs - col.word.length)));
       }
     }
     return {
       label: "CIPHER",
+      enter() { procsOn(true); },
+      leave() { procsOn(false); },
       init(w) {
         fs = Math.max(Math.round(18 * U), Math.round(13 * DPR));
         // Pre-render both sizes and their fade ramps. A stable sequence
@@ -1063,23 +1377,26 @@
       stir(x, y, vx) { windX = x; wind = clamp(vx / W, -3, 3); },
       tap(x, y) {
         for (const col of cols) if (!col.far && Math.abs(col.x - x) <= fs * 0.5) {
+          if (col.entry && col.entry.proc) { openCard(col.entry.proc); return; }
           col.y = y / fs; decode(col); col.sp = 14;
+          if (col.entry && col.entry.proc) openCard(col.entry.proc);
         }
       },
       frame(c, dt) {
         clear(c);
         wind *= Math.exp(-dt * 2);
         c.font = `bold ${fs * 0.94}px ${FONT}`; c.textAlign = "center";
-        c.fillStyle = rgba(PAL.warn, 1);
         for (const col of cols) {
           const near = windX >= 0 ? Math.exp(-(((col.x - windX) / (W * 0.12)) ** 2)) : 0;
           col.y += dt * col.sp * (1 + Math.abs(wind) * near * 2);
           const { size, far, word } = col, head = Math.floor(col.y);
           if (head > H / size + col.len) { reset(col, true); continue; }
           const x = col.x + Math.round(wind * near * size * 0.85);
+          const wc = word ? wordCol(col.entry) : null;
+          if (word) c.fillStyle = rgba(wc, 1);
           if (!far && head >= 0) {
             const decoding = word && head >= col.start && head < col.start + word.length;
-            halo(c, decoding ? PAL.warn : PAL.accent, x, col.y * size, size * 2.1, 0.44);
+            halo(c, decoding ? wc : PAL.accent, x, col.y * size, size * 2.1, 0.44);
           }
           for (let i = 0; i < col.len; i++) {
             const row = head - i;
@@ -1097,8 +1414,9 @@
           }
         }
       },
-      hud: () => `${heading("CIPHER")}<div class="amb-sub">Process and host names</div>
-        <div class="amb-hint">Drag for wind · Tap to decode</div>`,
+      hud: () => `${heading("CIPHER")}<div class="amb-sub">${STATS ? esc(STATS.host || "") + " · " : ""}process names by CPU · hosts · live readouts</div>
+        ${heatKey(HEAT_WHITE)}
+        <div class="amb-hint">Tap a process column to inspect · drag for wind</div>`,
     };
   })();
 
@@ -1153,6 +1471,7 @@
     if (!ORDER.includes(id)) return;
     if (active) { crossfade(); sceneCall("leave"); }
     sceneId = id; scene = SCENES[id];
+    closeCard();
     try { localStorage.setItem("kiosk.ambient.scene", id); } catch (e) {}
     if (active) {
       if (!scene._sized) { scene.init(W, H); scene._sized = true; }
@@ -1176,6 +1495,7 @@
       hudAt = now;
       const content = scene.hud();
       if (content !== lastHud) { hudEl.innerHTML = content; lastHud = content; }
+      renderCard();
     }
   }
 
@@ -1196,8 +1516,7 @@
     if (!dockEl) return;
     root.dataset.scene = sceneId;
     dockEl.innerHTML = ORDER.map((id) => `<button class="amb-chip${id === sceneId ? " on" : ""}" data-scene="${id}">${SCENES[id].label}</button>`).join("")
-      + `<button class="amb-chip amb-auto${auto ? " on" : ""}" data-amb-action="auto" title="Rotate scenes every 5 minutes">↻ AUTO</button>`
-      + `<button class="amb-chip" data-amb-action="settings" title="Settings">⚙</button>`;
+      + `<button class="amb-chip amb-auto${auto ? " on" : ""}" data-amb-action="auto" title="Rotate scenes every 5 minutes">↻ AUTO</button>`;
   }
   function showDock() {
     if (!dockEl) return;
@@ -1220,14 +1539,22 @@
     } catch (e) { /* stays simulated */ }
   }
 
+  // Settings live in a large top-right button (the header is hidden in
+  // this layout and a dock chip was too small to hit on a panel).
+  const gearEl = document.createElement("button");
+  gearEl.className = "amb-gear"; gearEl.dataset.ambAction = "settings";
+  gearEl.setAttribute("aria-label", "Settings"); gearEl.title = "Settings"; gearEl.textContent = "⚙";
+  root.appendChild(gearEl);
+
   const stop = (e) => e.stopPropagation();
-  for (const el of [dockEl, hudEl]) {
+  for (const el of [dockEl, hudEl, cardEl, gearEl]) {
     if (!el) continue;
     el.addEventListener("pointerdown", stop); el.addEventListener("pointerup", stop);
     el.addEventListener("click", (e) => {
       const b = e.target.closest("button");
       if (!b) return;
       e.stopPropagation();
+      if (b.dataset.ambAction === "close-card") { closeCard(); return; }
       if (b.dataset.scene) setScene(b.dataset.scene);
       else if (b.dataset.ambAction === "auto") toggleAuto();
       else if (b.dataset.ambAction === "enable-threats") enableThreatFeed();

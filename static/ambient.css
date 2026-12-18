@@ -152,3 +152,62 @@
   background: var(--accent); box-shadow: 0 0 4px var(--accent);
 }
 .preview-ambient .e { position: absolute; height: 1px; background: var(--dim-2, var(--dim)); transform-origin: 0 50%; opacity: 0.7; }
+
+/* ── Settings button (top-right) ────────────────────────────────── */
+.layout-ambient { --amb-gear: clamp(44px, 7vmin, 76px); }
+.amb-gear {
+  position: absolute; z-index: 3; top: calc(var(--amb-y) - 4px); right: var(--amb-x);
+  width: var(--amb-gear); height: var(--amb-gear);
+  display: grid; place-items: center; padding: 0;
+  font-family: inherit; font-size: calc(var(--amb-gear) * 0.52); line-height: 1;
+  color: var(--fg); background: color-mix(in srgb, var(--panel) 78%, transparent);
+  border: 1px solid var(--amb-line); border-radius: 50%; cursor: pointer;
+  opacity: 0.5; transition: opacity 0.4s, transform 0.1s;
+  touch-action: manipulation;
+}
+.amb-awake .amb-gear, .amb-gear:hover { opacity: 1; }
+.amb-gear:active { transform: scale(0.92); }
+/* THREATS' report counter moves left of the button. */
+.amb-count { right: calc(var(--amb-x) + var(--amb-gear) + 18px); }
+
+/* ── Heat legend (process scenes) ───────────────────────────────── */
+.amb-heatkey {
+  position: relative; display: flex; align-items: center; gap: 0.6em;
+  margin-top: 0.35em; font-size: 0.78em; color: var(--amb-muted);
+}
+.amb-heatkey i { width: 9em; height: 0.5em; border-radius: 1px; display: inline-block; }
+
+/* ── Process detail card ────────────────────────────────────────── */
+.amb-card {
+  position: absolute; z-index: 3;
+  right: var(--amb-x); top: calc(var(--amb-y) + var(--amb-gear) + 12px);
+  width: min(23em, 86vw); max-height: calc(100% - var(--amb-y) - var(--amb-gear) - 24px); overflow: auto;
+  padding: 0.9em 1.1em 1em; box-sizing: border-box;
+  font-size: clamp(11px, 1.45vmin, 22px); line-height: 1.5; font-variant-numeric: tabular-nums;
+  color: var(--fg); background: color-mix(in srgb, var(--panel) 90%, transparent);
+  border: 1px solid var(--amb-line); border-radius: 4px;
+  box-shadow: 0 10px 40px color-mix(in srgb, var(--bg) 70%, transparent);
+  animation: amb-card-in 0.25s ease-out;
+}
+.amb-card[hidden] { display: none; }
+@keyframes amb-card-in { from { opacity: 0; transform: translateY(-6px); } }
+.amb-card-x {
+  position: absolute; top: 0.3em; right: 0.4em; width: 2em; height: 2em;
+  font: inherit; font-size: 1.15em; color: var(--amb-muted); background: none; border: 0; cursor: pointer;
+}
+.amb-card-name {
+  font-size: 1.5em; font-weight: 700; letter-spacing: 0.06em; margin: 0.05em 2em 0.35em 0;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.amb-card-row { display: grid; grid-template-columns: 4.2em auto 1fr; gap: 0.7em; align-items: baseline; }
+.amb-card-row > span:first-child { color: var(--amb-muted); font-size: 0.85em; letter-spacing: 0.12em; }
+.amb-card-row b { color: var(--fg-bright); }
+.amb-card-row > span:last-child { text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.amb-card-meter { height: 0.4em; margin: 0.25em 0 0.55em; background: var(--grid); border-radius: 1px; overflow: hidden; }
+.amb-card-meter i { display: block; height: 100%; transition: width 0.6s ease; }
+.amb-spark { display: block; width: 100%; height: 2.6em; margin-top: 0.6em; }
+
+@media (max-height: 480px) {
+  .amb-card { width: min(21em, 46vw); font-size: 11px; padding: 0.6em 0.8em; }
+  .amb-heatkey { display: none; }
+}

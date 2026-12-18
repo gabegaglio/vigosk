@@ -792,6 +792,10 @@ def _iface_ipv4(name: str | None) -> str | None:
 _LOCK = threading.Lock()
 _LATEST_FAST: dict | None = None
 _LATEST_PROCS: list = []
+# Same enumeration, grouped by process name (all "chromium" workers
+# become one row). Feeds the AMBIENT scenes via /api/procs.
+_LATEST_PROC_GROUPS: list = []
+PROC_GROUPS_MAX = 48
 _PING_STATE: dict[str, dict] = {
     "gw":  {"target": None, "ms": None,
             "hist": collections.deque([0.0] * PING_HISTORY, maxlen=PING_HISTORY)},
@@ -1143,6 +1147,17 @@ def _services_loop() -> None:
         time.sleep(SERVICES_PERIOD)
 
 
+def _procs_payload() -> dict:
+    with _LOCK:
+        groups = list(_LATEST_PROC_GROUPS)
+    return {
+        "ts": time.time(),
+        "ncpu": psutil.cpu_count(logical=True) or 1,
+        "mem_total": psutil.virtual_memory().total,
+        "groups": groups,
+    }
+
+
 def _services_payload() -> dict:
     with _SVC_LOCK:
         return {"ts": _SVC_STATE["ts"], "nodes": json.loads(json.dumps(_SVC_STATE["nodes"]))}
@@ -1188,6 +1203,28 @@ CPU_MODEL = _detect_cpu_model()
 _PROC_CACHE: dict[int, psutil.Process] = {}
 
 
+def _group_procs(rows: list) -> list:
+    """Collapse per-PID rows into per-name groups ranked by usage."""
+    groups: dict[str, dict] = {}
+    for r in rows:
+        g = groups.get(r["name"])
+        if g is None:
+            g = groups[r["name"]] = {"name": r["name"], "cpu": 0.0, "mem": 0.0, "n": 0, "pids": [], "users": []}
+        g["cpu"] += r["cpu"]; g["mem"] += r["mem"]; g["n"] += 1
+        g["pids"].append((r["cpu"], r["pid"]))
+        if r["user"] and r["user"] not in g["users"] and len(g["users"]) < 3:
+            g["users"].append(r["user"])
+    out = []
+    for g in groups.values():
+        g["pids"] = [pid for _, pid in sorted(g["pids"], reverse=True)[:4]]
+        g["cpu"] = round(g["cpu"], 1); g["mem"] = round(g["mem"], 2)
+        out.append(g)
+    # CPU dominates; memory breaks ties on an idle box so the list still
+    # means "what this machine is busy with" rather than PID order.
+    out.sort(key=lambda g: g["cpu"] + g["mem"] * 0.6, reverse=True)
+    return out[:PROC_GROUPS_MAX]
+
+
 def _compute_top_procs(limit: int = 20) -> list:
     seen: set[int] = set()
     rows: list[dict] = []
@@ -1216,6 +1253,10 @@ def _compute_top_procs(limit: int = 20) -> list:
     for pid in list(_PROC_CACHE.keys()):
         if pid not in seen:
             _PROC_CACHE.pop(pid, None)
+    global _LATEST_PROC_GROUPS
+    groups = _group_procs(rows)
+    with _LOCK:
+        _LATEST_PROC_GROUPS = groups
     rows.sort(key=lambda r: (r["cpu"], r["mem"]), reverse=True)
     return rows[:limit]
 
@@ -1540,6 +1581,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/fleet":
             self._send_json(200, _fleet_payload("hist=1" in (u.query or "")))
+            return
+        if path == "/api/procs":
+            self._send_json(200, _procs_payload())
             return
         if path == "/api/threats":
             self._send_json(200, _threats_payload(u.query or ""))
