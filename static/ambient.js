@@ -744,9 +744,13 @@
     function layout(w, h) {
       if (!WORLD) return;
       const ratio = WORLD.cols / WORLD.rows;
-      // Fill most of the height on wide strips; wide-enough screens stay width-bound.
-      mapW = Math.min(w * 0.96, h * 0.86 * ratio); mapH = mapW / ratio;
-      mapX = (w - mapW) / 2; mapY = (h - mapH) / 2;
+      // Fill the screen ("cover") when that trims at most ~22 % of the
+      // map — wide strips just lose some polar sky, taken mostly from the
+      // empty Arctic. Where cover would cut off whole regions (16:9 and
+      // taller), fit edge to edge in the limiting direction instead.
+      const coverW = Math.max(w, h * ratio), fitW = Math.min(w, h * ratio);
+      mapW = 1 - fitW / coverW <= 0.22 ? coverW : fitW; mapH = mapW / ratio;
+      mapX = (w - mapW) / 2; mapY = (h - mapH) * (mapH > h ? 0.62 : 0.5);
       cell = mapW / WORLD.cols;
       arcs.length = rings.length = 0;
       for (const k of kinds) {
