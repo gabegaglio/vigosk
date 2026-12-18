@@ -235,3 +235,6 @@
 .amb-cellkey { display: inline-flex; align-items: center; gap: 0.5em; white-space: nowrap; max-width: 22ch; overflow: hidden; text-overflow: ellipsis; }
 .amb-cellkey i { width: 0.75em; height: 0.75em; border-radius: 50%; flex: none; }
 @media (max-height: 480px) { .amb-cells { font-size: 0.72em; gap: 0 1em; } }
+
+/* SCENE INFO hidden (Settings): art only. */
+.amb-clean .amb-hud, .amb-clean .amb-tip { display: none; }

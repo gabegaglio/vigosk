@@ -1093,6 +1093,8 @@ function openSettingsModal() {
   if (valTheme)  valTheme.textContent  = THEME_LABELS[currentTheme] || "—";
   if (valGraph)  valGraph.textContent  = GRAPH_LABELS[currentGraphStyle] || "—";
   if (valTemp)   valTemp.textContent   = "°" + currentTempUnit;
+  const valInfo = document.getElementById("settings-ambinfo-value");
+  if (valInfo && window.__ambientInfo) valInfo.textContent = window.__ambientInfo.label();
   const valRot = document.getElementById("settings-ambrot-value");
   if (valRot && window.__ambientRotation) valRot.textContent = window.__ambientRotation.label();
   if (valLayout && typeof window.__kioskCurrentLayoutLabel === "function") {
@@ -1169,6 +1171,11 @@ _wireInlineSettingsBtn("settings-theme-btn", () => cycleTheme(+1));
 // TEMP UNIT row toggles °C ↔ °F inline — applied everywhere on the
 // next tick since every temperature renders through fmtTemp().
 _wireInlineSettingsBtn("settings-temp-btn", () => cycleTempUnit());
+// SCENE INFO row shows / hides the AMBIENT title + stats overlay.
+_wireInlineSettingsBtn("settings-ambinfo-btn", () => {
+  const el = document.getElementById("settings-ambinfo-value");
+  if (window.__ambientInfo && el) el.textContent = window.__ambientInfo.toggle();
+});
 // SCENE ROTATION row cycles the AMBIENT layout's auto-rotate:
 // OFF → every 1 … 60 min → OFF (state lives in ambient.js).
 _wireInlineSettingsBtn("settings-ambrot-btn", () => {

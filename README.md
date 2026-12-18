@@ -225,7 +225,7 @@ Process scenes read `/api/procs` (per-name groups from the same process sampler 
 
 ![ambient — TESSERACT: every process in a 4D hypercube](docs/screenshots/ambient-tesseract.png)
 
-To rotate through all scenes, set **Settings → SCENE ROTATION** (tap to cycle OFF → every 1, 2, 5, 10, 15, 30 or 60 minutes), or press `R` to toggle it. Open a scene directly with `?layout=ambient&scene=threats`. The layout is saved. To save the scene for future visits without the query, select it in the scene bar.
+For a pure ambient screen, set **Settings → SCENE INFO** to HIDDEN: titles, stats and legends disappear and only the art remains (tap cards and the press-and-hold scene bar still work). To rotate through all scenes, set **Settings → SCENE ROTATION** (tap to cycle OFF → every 1, 2, 5, 10, 15, 30 or 60 minutes), or press `R` to toggle it. Open a scene directly with `?layout=ambient&scene=threats`. The layout is saved. To save the scene for future visits without the query, select it in the scene bar.
 
 Default, gauges, heatmap and flowstrip each have their own widget settings (`W`). Reset them with the `↻` on the layout swatch (`L`) or in the Widgets modal.
 

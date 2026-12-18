@@ -124,6 +124,7 @@ before changing `localStorage`. Set keys there and reload, or use the UI.
   `←`/`→` or the scene bar (press and hold the screen) save a choice. `?layout=ambient&scene=sonar` saves
   the layout but only overrides the scene on load. Remove query overrides
   when testing saved defaults.
+- `kiosk.ambient.info` (`"0"` = Settings → SCENE INFO HIDDEN: art only, no titles/stats).
 - `R` toggles rotation through all scenes (`kiosk.ambient.auto`, `"1"` on, `"0"` off).
   Settings → SCENE ROTATION sets `kiosk.ambient.autoMin` (1, 2, 5, 10, 15, 30 or 60,
   default 5). Rotating a subset requires a code change.

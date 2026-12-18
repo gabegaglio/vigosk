@@ -2050,6 +2050,10 @@
     } catch (e) { return "neural"; }
   })();
   let auto = (() => { try { return localStorage.getItem("kiosk.ambient.auto") === "1"; } catch (e) { return false; } })();
+  // SCENE INFO off = art only: no title, stats, legends or hint. Cards you
+  // tap open, press/zoom labels and the hold-for-scenes dock still work.
+  let info = (() => { try { return localStorage.getItem("kiosk.ambient.info") !== "0"; } catch (e) { return true; } })();
+  const applyInfo = () => root.classList.toggle("amb-clean", !info);
   let scene = SCENES[sceneId];
   let lastHud = "";
   let active = false, raf = 0, last = 0, lastSwitch = performance.now(), hudAt = 0, dockTimer = 0;
@@ -2116,6 +2120,7 @@
     ctx.save(); scene.frame(ctx, dt, now / 1000); ctx.restore();
     if (!hudAt || now - hudAt > 1000) {
       hudAt = now;
+      if (!info) { renderCard(); return; }
       const content = stackSubs(scene.hud());
       if (content !== lastHud) { hudEl.innerHTML = content; lastHud = content; }
       renderCard();
@@ -2173,6 +2178,15 @@
     lastSwitch = performance.now();
   }
   function toggleAuto() { auto = !auto; saveRotation(); }
+  window.__ambientInfo = {
+    label: () => (info ? "SHOWN" : "HIDDEN"),
+    toggle() {
+      info = !info;
+      try { localStorage.setItem("kiosk.ambient.info", info ? "1" : "0"); } catch (e) {}
+      applyInfo(); lastHud = ""; hudAt = 0;
+      return this.label();
+    },
+  };
   window.__ambientRotation = {
     label: () => (auto ? `EVERY ${autoMin} MIN` : "OFF"),
     cycle() {
@@ -2312,5 +2326,6 @@
     clearTimeout(rzT); rzT = setTimeout(resize, 150);
   });
 
+  applyInfo();
   sync();
 })();
