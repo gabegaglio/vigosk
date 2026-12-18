@@ -741,16 +741,26 @@
     const kinds = Object.values(KIND);
     for (const k of kinds) k.hue = k.col;
 
+    let landBox = null;
     function layout(w, h) {
       if (!WORLD) return;
       const ratio = WORLD.cols / WORLD.rows;
-      // Fill the screen ("cover") when that trims at most ~22 % of the
-      // map — wide strips just lose some polar sky, taken mostly from the
-      // empty Arctic. Where cover would cut off whole regions (16:9 and
-      // taller), fit edge to edge in the limiting direction instead.
-      const coverW = Math.max(w, h * ratio), fitW = Math.min(w, h * ratio);
-      mapW = 1 - fitW / coverW <= 0.22 ? coverW : fitW; mapH = mapW / ratio;
-      mapX = (w - mapW) / 2; mapY = (h - mapH) * (mapH > h ? 0.62 : 0.5);
+      // As large as possible without clipping any land: fit the box that
+      // actually contains land (measured from the mask) edge to edge in
+      // the tighter direction — full height on wide strips, full width on
+      // 16:9 — and centre that box, so only empty sea can fall off-screen.
+      if (!landBox) {
+        let r0 = WORLD.rows, r1 = -1, c0 = WORLD.cols, c1 = -1;
+        for (let k = 0; k < land.length; k++) if (land[k]) {
+          const r = (k / WORLD.cols) | 0, q = k % WORLD.cols;
+          if (r < r0) r0 = r; if (r > r1) r1 = r; if (q < c0) c0 = q; if (q > c1) c1 = q;
+        }
+        landBox = { r0, r1, c0, c1, rows: r1 - r0 + 1, cols: c1 - c0 + 1 };
+      }
+      const fitCell = Math.min(w / landBox.cols, h / landBox.rows);
+      mapW = fitCell * WORLD.cols; mapH = mapW / ratio;
+      mapX = (w - landBox.cols * fitCell) / 2 - landBox.c0 * fitCell;
+      mapY = (h - landBox.rows * fitCell) / 2 - landBox.r0 * fitCell;
       cell = mapW / WORLD.cols;
       arcs.length = rings.length = 0;
       for (const k of kinds) {
