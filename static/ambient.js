@@ -66,6 +66,7 @@
     PAL.deep = g("--accent-3", PAL.accent);
     PAL.tints = [PAL.accent, PAL.ice, PAL.good, PAL.warn, PAL.crit, PAL.fg];
     FONT = getComputedStyle(document.body).fontFamily || "monospace";
+    PAL.paper = rgba(PAL.bg, 1);
     halos.clear();
     buildHeat();
   }
@@ -113,26 +114,43 @@
     c.globalAlpha = 1;
   }
 
+  // Match CSS rgba's 8-bit alpha without reparsing a colour per point.
+  const opacity = (a) => Math.min(255, Math.round(a * 255)) / 255;
+  const ink = (col) => col.ink || (col.ink = rgba(col, 1));
   function dot(c, x, y, r, col, alpha) {
-    c.fillStyle = rgba(col, alpha);
+    c.fillStyle = ink(col); c.globalAlpha = opacity(alpha);
     c.beginPath(); c.arc(x, y, r, 0, TAU); c.fill();
+    c.globalAlpha = 1;
   }
 
-  // Convex hull (monotone chain) of [x, y] points — used to draw each
-  // process's section of the brain as one filled, outlined area.
-  function hull(pts) {
-    if (pts.length < 3) return pts;
-    pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
-    const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
-    const lo = [], hi = [];
-    for (const p of pts) { while (lo.length > 1 && cross(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
-    for (let i = pts.length - 1; i >= 0; i--) { const p = pts[i]; while (hi.length > 1 && cross(hi[hi.length - 2], hi[hi.length - 1], p) <= 0) hi.pop(); hi.push(p); }
-    lo.pop(); hi.pop();
-    return lo.concat(hi);
+  // Monotone chain on projected nodes. The previous frame's order
+  // needs only a few swaps, and the firing pool keeps its own order.
+  const cross = (o, a, b) => (a.sx - o.sx) * (b.sy - o.sy) - (a.sy - o.sy) * (b.sx - o.sx);
+  function hull(pts, out) {
+    for (let i = 1; i < pts.length; i++) {
+      const p = pts[i];
+      let j = i;
+      while (j && (pts[j - 1].sx > p.sx || (pts[j - 1].sx === p.sx && pts[j - 1].sy > p.sy))) {
+        pts[j] = pts[j - 1]; j--;
+      }
+      pts[j] = p;
+    }
+    let n = 0;
+    for (const p of pts) {
+      while (n >= 2 && cross(out[n - 2], out[n - 1], p) <= 0) n--;
+      out[n++] = p;
+    }
+    const lower = n;
+    for (let i = pts.length - 2; i >= 0; i--) {
+      const p = pts[i];
+      while (n > lower && cross(out[n - 2], out[n - 1], p) <= 0) n--;
+      out[n++] = p;
+    }
+    return n - 1;
   }
 
   function clear(c) {
-    c.fillStyle = rgba(PAL.bg, 1); c.fillRect(0, 0, W, H);
+    c.fillStyle = PAL.paper; c.fillRect(0, 0, W, H);
   }
 
   function heading(name, badge = "") {
@@ -152,11 +170,14 @@
   // workers are one row). Polled only while a process-driven scene is
   // on screen; `hist` keeps a short CPU trace per name for the card.
   const PROCS = { groups: [], byName: new Map(), rows: [], ncpu: 1, memTotal: 0, ts: 0, hist: new Map() };
-  let procTimer = 0, procAll = false;
+  let procTimer = 0, procAll = false, procRequest;
   async function pollProcs() {
+    if (procRequest) return;
+    procRequest = new AbortController();
+    const { signal } = procRequest;
     try {
-      const d = await (await fetch(procAll ? "api/procs?all=1" : "api/procs", { cache: "no-store" })).json();
-      if (!d || !Array.isArray(d.groups)) return;
+      const d = await (await fetch(procAll ? "api/procs?all=1" : "api/procs", { cache: "no-store", signal })).json();
+      if (signal.aborted || !d || !Array.isArray(d.groups)) return;
       PROCS.rows = Array.isArray(d.procs) ? d.procs : [];
       PROCS.groups = d.groups; PROCS.ncpu = d.ncpu || 1; PROCS.memTotal = d.mem_total || 0; PROCS.ts = d.ts || Date.now();
       PROCS.byName = new Map(d.groups.map((g) => [g.name, g]));
@@ -167,9 +188,11 @@
       }
       if (PROCS.hist.size > 160) for (const k of PROCS.hist.keys()) if (!PROCS.byName.has(k)) PROCS.hist.delete(k);
     } catch (e) { /* keep the last good list */ }
+    finally { if (!signal.aborted) procRequest = null; }
   }
   // `all` also fetches individual processes (up to 400) for TESSERACT.
   function procsOn(on, all) {
+    procRequest?.abort(); procRequest = null;
     clearInterval(procTimer); procTimer = 0; procAll = !!all;
     if (on) { pollProcs(); procTimer = setInterval(pollProcs, 2000); }
   }
@@ -275,12 +298,14 @@
   // it doesn't need to be physically right, just to swirl and linger.
   class Fluid {
     constructor(cols, rows) {
+      this.still = true;  // untouched pointer grids stay at zero
       this.c = cols; this.r = rows;
       const n = cols * rows;
       this.u = new Float32Array(n); this.v = new Float32Array(n);
       this.u2 = new Float32Array(n); this.v2 = new Float32Array(n);
     }
     inject(nx, ny, vx, vy, rad) {
+      this.still = false;
       const { c, r } = this;
       const cx = nx * (c - 1), cy = ny * (r - 1), rr = rad * c;
       const x0 = Math.max(0, Math.floor(cx - rr)), x1 = Math.min(c - 1, Math.ceil(cx + rr));
@@ -292,23 +317,24 @@
         this.u[k] += vx * w; this.v[k] += vy * w;
       }
     }
-    _sample(a, fx, fy) {
-      const { c, r } = this;
+    sample(nx, ny, out) {
+      if (this.still) { out[0] = out[1] = 0; return; }
+      this._sample(nx * (this.c - 1), ny * (this.r - 1), out);
+    }
+    _sample(fx, fy, out) {
+      const { c, r, u, v } = this;
       fx = clamp(fx, 0, c - 1.001); fy = clamp(fy, 0, r - 1.001);
       const x = fx | 0, y = fy | 0, tx = fx - x, ty = fy - y, k = y * c + x;
-      return lerp(lerp(a[k], a[k + 1], tx), lerp(a[k + c], a[k + c + 1], tx), ty);
-    }
-    sample(nx, ny, out) {
-      const fx = nx * (this.c - 1), fy = ny * (this.r - 1);
-      out[0] = this._sample(this.u, fx, fy); out[1] = this._sample(this.v, fx, fy);
-      return out;
+      out[0] = lerp(lerp(u[k], u[k + 1], tx), lerp(u[k + c], u[k + c + 1], tx), ty);
+      out[1] = lerp(lerp(v[k], v[k + 1], tx), lerp(v[k + c], v[k + c + 1], tx), ty);
     }
     step(dt) {
+      if (this.still) return;
       const { c, r, u, v, u2, v2 } = this;
       for (let y = 0; y < r; y++) for (let x = 0; x < c; x++) {
         const k = y * c + x;
-        const bx = x - u[k] * dt * (c - 1), by = y - v[k] * dt * (r - 1);
-        u2[k] = this._sample(u, bx, by); v2[k] = this._sample(v, bx, by);
+        this._sample(x - u[k] * dt * (c - 1), y - v[k] * dt * (r - 1), tmp2);
+        u2[k] = tmp2[0]; v2[k] = tmp2[1];
       }
       const decay = Math.exp(-dt * 0.8);
       for (let y = 0; y < r; y++) for (let x = 0; x < c; x++) {
@@ -428,6 +454,7 @@
     // sampling so regions are even; the biggest free region goes to the
     // busiest newcomer. Region colour = that process's CPU heat.
     let map = null, regions = [], hoverSlot = -1;
+    const groups = new Map(), outline = [];
     function partition(k) {
       const seeds = [nodes.reduce((b, n) => (n.hx ** 2 + n.hy ** 2 < b.hx ** 2 + b.hy ** 2 ? n : b))];
       const dist = nodes.map((n) => (n.hx - seeds[0].hx) ** 2 + (n.hy - seeds[0].hy) ** 2);
@@ -437,13 +464,14 @@
         const f = nodes[far]; seeds.push(f);
         nodes.forEach((n, i) => { dist[i] = Math.min(dist[i], (n.hx - f.hx) ** 2 + (n.hy - f.hy) ** 2); });
       }
-      regions = seeds.map(() => ({ nodes: [], hx: 0, hy: 0, r: 0, sx: 0, sy: 0 }));
+      regions = seeds.map(() => ({ nodes: [], r: 0, sx: 0, sy: 0, heat: 0, col: null }));
       for (const n of nodes) {
         let best = 0, bd = Infinity;
         seeds.forEach((sd, i) => { const d = (n.hx - sd.hx) ** 2 + (n.hy - sd.hy) ** 2; if (d < bd) { bd = d; best = i; } });
         n.slot = best; regions[best].nodes.push(n);
       }
       for (const r of regions) {
+        r.sorted = r.nodes.slice();
         r.hx = r.nodes.reduce((a, n) => a + n.hx, 0) / r.nodes.length;
         r.hy = r.nodes.reduce((a, n) => a + n.hy, 0) / r.nodes.length;
         r.r = Math.sqrt(r.nodes.reduce((a, n) => a + (n.hx - r.hx) ** 2 + (n.hy - r.hy) ** 2, 0) / r.nodes.length);
@@ -452,11 +480,20 @@
       map = new SlotMap(k, bySize);
     }
     const slotOf = (n) => (map && n.slot != null ? map.slots[n.slot] : null);
-    const colOf = (n) => {
-      const sl = slotOf(n);
-      if (!sl) return PAL.tints[n.lobe];
-      return sl.name ? HEAT[heatIdx(sl.cpu)] : PAL.idle;
-    };
+    const colOf = (n) => map ? regions[n.slot].col : PAL.tints[n.lobe];
+
+    // Only palette changes and heat step crossings affect edge batches.
+    function groupEdges() {
+      groups.clear();
+      for (const e of edges) {
+        const same = map && e.a.slot === e.b.slot;
+        if (map && !same && !e.rim) continue;
+        const key = same ? colOf(e.a) : e.rim ? PAL.ice : PAL.tints[e.a.lobe];
+        let list = groups.get(key);
+        if (!list) groups.set(key, (list = []));
+        list.push(e);
+      }
+    }
 
     return {
       label: "NEURAL",
@@ -464,6 +501,7 @@
       leave() { procsOn(false); },
       init(w, h) {
         if (!nodes.length) build();
+        groups.clear();
         scale = Math.min(w / 2.24, h / 1.77); cx = w / 2; cy = h / 2 - scale * 0.025;
         fluid = new Fluid(48, clamp(Math.round(48 * h / w), 20, 96));
         backdrop = document.createElement("canvas"); backdrop.width = w; backdrop.height = h;
@@ -491,8 +529,16 @@
 
         // Each region fires in proportion to its own CPU; a quiet
         // machine still ticks over so the brain never looks dead.
-        let total = 0;
-        if (map) for (const sl of map.slots) total += sl.name ? Math.min(sl.cpu, 200) + 1.5 : 0;
+        let total = 0, regroup = !groups.size;
+        for (let i = 0; i < regions.length; i++) {
+          const r = regions[i], sl = map.slots[i];
+          r.sx = r.sy = 0;
+          r.heat = sl.name ? heatOf(sl.cpu) : 0;
+          const col = sl.name ? HEAT[Math.round(r.heat * (HEAT_STEPS - 1))] : PAL.idle;
+          if (col !== r.col) { r.col = col; regroup = true; }
+          if (sl.name) total += Math.min(sl.cpu, 200) + 1.5;
+        }
+        if (regroup) groupEdges();
         const cpu = STATS && STATS.cpu ? STATS.cpu.avg : 15;
         spawnAcc += dt * (map ? 1.4 + total * 0.045 : 1.6 + cpu * 0.055);
         while (spawnAcc >= 1) {
@@ -511,7 +557,7 @@
 
         // Spring home through the fluid, then project once per node.
         const damp = Math.exp(-dt * 4), turn = Math.cos(yaw);
-        for (const r of regions) { r.sx = 0; r.sy = 0; }
+        const flashDecay = Math.exp(-dt * 2.4);
         for (const n of nodes) {
           fluid.sample(n.sx / W, n.sy / H, tmp2);
           const hx = n.hx + noise3(n.hx * 2, n.hy * 2, t * 0.1) * 0.023;
@@ -521,56 +567,48 @@
           n.x += n.vx * dt; n.y += n.vy * dt;
           n.sx = cx + (n.x * turn + n.z * yaw) * scale;
           n.sy = cy + (n.y + n.z * tilt) * scale;
-          n.flash *= Math.exp(-dt * 2.4);
-          n.near = target && (target === n || target.adj.includes(n)) ? f : 0;
-          if (map) { const r = regions[n.slot]; r.sx += n.sx; r.sy += n.sy; }
+          n.flash *= flashDecay;
+          n.near = f && target && (target === n || target.adj.includes(n)) ? f : 0;
+          const region = regions[n.slot];
+          if (region && region.heat > 0.05) { region.sx += n.sx; region.sy += n.sy; }
         }
-        for (const r of regions) { r.sx /= r.nodes.length; r.sy /= r.nodes.length; }
 
         c.drawImage(backdrop, 0, 0);
+        c.fillStyle = ink(PAL.ice);
         for (let i = 0; i < 180; i++) {
           const n = nodes[i];
           const x = (i * 0.618 % 1) * W + 16 * U * Math.sin(t * 0.17 + n.ph);
           const y = (i * 0.373 % 1) * H + 22 * U * Math.cos(t * 0.11 + i);
           const size = (1 + i % 4 * 0.42) * U;
-          c.fillStyle = rgba(PAL.ice, 0.17 + 0.12 * Math.sin(t + i));
+          c.globalAlpha = opacity(0.17 + 0.12 * Math.sin(t + i));
           c.fillRect(x, y, size, size);
         }
 
         // Process sections: each region is drawn as its own filled,
         // outlined hull tinted by that process's heat. Voronoi cells are
         // convex, so hulls never overlap and the gaps read as seams.
-        const sel = card.name;
-        if (map) {
-          map.slots.forEach((sl, i) => {
-            const r = regions[i], h = sl.name ? heatOf(sl.cpu) : 0;
-            const col = sl.name ? HEAT[heatIdx(sl.cpu)] : PAL.idle, on = sl.name && (sl.name === sel || i === hoverSlot);
-            const pts = hull(r.nodes.map((n) => [n.sx, n.sy]));
-            if (pts.length < 3) return;
-            c.beginPath(); c.moveTo(pts[0][0], pts[0][1]);
-            for (let k = 1; k < pts.length; k++) c.lineTo(pts[k][0], pts[k][1]);
-            c.closePath();
-            c.fillStyle = rgba(col, (sl.name ? 0.07 + h * 0.3 : 0.03) + (on ? 0.12 : 0)); c.fill();
-            c.lineJoin = "round"; c.lineWidth = (on ? 2.2 : 1.2) * U;
-            c.strokeStyle = rgba(on ? PAL.bright : col, on ? 0.85 : sl.name ? 0.28 + h * 0.4 : 0.12); c.stroke();
-            if (sl.name && h > 0.05) {
-              c.globalCompositeOperation = glow();
-              halo(c, col, r.sx, r.sy, (r.r * 1.8 + 0.03) * scale, 0.08 + h * 0.4);
-              c.globalCompositeOperation = "source-over";
-            }
-          });
+        c.globalAlpha = 1;
+        c.lineJoin = "round";
+        for (let i = 0; i < regions.length; i++) {
+          const sl = map.slots[i], r = regions[i], h = r.heat, col = r.col;
+          const on = sl.name && (sl.name === card.name || i === hoverSlot);
+          const count = hull(r.sorted, outline);
+          if (count < 3) continue;
+          c.beginPath(); c.moveTo(outline[0].sx, outline[0].sy);
+          for (let k = 1; k < count; k++) c.lineTo(outline[k].sx, outline[k].sy);
+          c.closePath();
+          c.fillStyle = rgba(col, (sl.name ? 0.07 + h * 0.3 : 0.03) + (on ? 0.12 : 0)); c.fill();
+          c.lineWidth = (on ? 2.2 : 1.2) * U;
+          c.strokeStyle = rgba(on ? PAL.bright : col, on ? 0.85 : sl.name ? 0.28 + h * 0.4 : 0.12); c.stroke();
+          if (sl.name && h > 0.05) {
+            c.globalCompositeOperation = glow();
+            halo(c, col, r.sx / r.nodes.length, r.sy / r.nodes.length, (r.r * 1.8 + 0.03) * scale, 0.08 + h * 0.4);
+            c.globalCompositeOperation = "source-over";
+          }
         }
 
         // Edges batched by colour: inside a region they take its heat;
         // between regions (and the cortical rim) they stay neutral.
-        const groups = new Map();
-        for (const e of edges) {
-          const same = map && e.a.slot === e.b.slot;
-          if (map && !same && !e.rim) continue;   // keep sections visually separate
-          const key = same ? colOf(e.a) : e.rim ? PAL.ice : PAL.tints[e.a.lobe];
-          let list = groups.get(key); if (!list) groups.set(key, (list = []));
-          list.push(e);
-        }
         for (const [col, list] of groups) {
           c.beginPath();
           for (const e of list) { c.moveTo(e.a.sx, e.a.sy); c.lineTo(e.b.sx, e.b.sy); }
@@ -585,6 +623,7 @@
           c.strokeStyle = rgba(PAL.bright, 0.9 * f); c.lineWidth = 2 * U; c.stroke();
         }
         c.globalCompositeOperation = glow();
+        c.lineWidth = 1.8 * U;
         for (let i = pulses.length - 1; i >= 0; i--) {
           const p = pulses[i], { a, b } = p;
           p.t += dt / p.dur;
@@ -595,13 +634,13 @@
           }
           const x = lerp(a.sx, b.sx, p.t), y = lerp(a.sy, b.sy, p.t), col = colOf(b);
           const tail = Math.max(0, p.t - 0.62);
-          c.strokeStyle = rgba(col, p.energy); c.lineWidth = 1.8 * U;
+          c.strokeStyle = ink(col); c.globalAlpha = opacity(p.energy);
           c.beginPath(); c.moveTo(lerp(a.sx, b.sx, tail), lerp(a.sy, b.sy, tail)); c.lineTo(x, y); c.stroke();
           halo(c, col, x, y, 14 * U, p.energy); dot(c, x, y, 1.8 * U, PAL.bright, 0.95);
         }
         for (const n of nodes) {
           const col = colOf(n), light = Math.min(1, n.flash + n.near);
-          const sl = slotOf(n), hot = sl && sl.name ? heatOf(sl.cpu) : 0;
+          const hot = map ? regions[n.slot].heat : 0;
           const r = (1.7 + 0.095 * (Math.min(n.adj.length, 10) - 2) ** 2 + light * 2 + hot * 1.2 + 0.24 * Math.sin(t * 1.4 + n.ph)) * U;
           if (light > 0.05 || r > 3 * U) halo(c, col, n.sx, n.sy, r * (5 + light * 5), 0.26 + light * 0.63);
           dot(c, n.sx, n.sy, r, col, Math.min(1, 0.76 + n.z * 0.5 + light));
@@ -656,7 +695,7 @@
     let seq = 0, info = null, mode = "connecting", pollTimer = 0, rateAcc = 0, simAcc = 0, released = 0;
     // Real reports from the last hour; replayed when the live queue runs
     // dry between polls so the map never goes quiet (still real origins).
-    const recent = [];
+    const recent = [], heated = [];
 
     if (WORLD) {
       const bin = atob(WORLD.bits);
@@ -677,8 +716,10 @@
       mapX = (w - mapW) / 2; mapY = (h - mapH) / 2;
       cell = mapW / WORLD.cols;
       arcs.length = rings.length = 0;
-      for (const k of kinds) k.col = PAL.light ? mix(k.hue, PAL.fg, 0.42) : k.hue;
-      KIND.local.col = PAL.bright;
+      for (const k of kinds) {
+        k.col = k === KIND.local ? PAL.bright : PAL.light ? mix(k.hue, PAL.fg, 0.42) : k.hue;
+        k.tail = rgba(k.col, 0); k.mid = rgba(k.col, 0.58); k.track = rgba(k.col, 0.18);
+      }
       base = document.createElement("canvas"); base.width = w; base.height = h;
       const b = base.getContext("2d", { alpha: false });
       clear(b);
@@ -713,7 +754,9 @@
         const k = y * WORLD.cols + x;
         if (!land[k]) continue;
         const w = Math.exp(-(dx * dx + dy * dy) / 3.5) * amt;
+        const cold = heat[k] < 0.02;
         heat[k] = Math.min(1.5, heat[k] + w);
+        if (cold && heat[k] >= 0.02) heated.push(k);
         if (w > 0.05) heatKind[k] = kidx;
       }
     }
@@ -738,24 +781,27 @@
       else { const t = pick(TARGETS, TW); dst = [t[1] + (Math.random() - 0.5), t[2] + (Math.random() - 0.5)]; dname = t[0]; }
       const A = proj(src[0], src[1]), B = proj(dst[0], dst[1]);
       const d = Math.hypot(B[0] - A[0], B[1] - A[1]);
-      arcs.push({ A, B, C: [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2 - Math.min(d * 0.4, mapH * 0.35)], t: 0, dur: 1.6 + d / (mapW * 0.46), col: KIND[kind].col, local: ev.local });
+      arcs.push({ A, B, C: [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2 - Math.min(d * 0.4, mapH * 0.35)], t: 0, dur: 1.6 + d / (mapW * 0.46), kind: KIND[kind], local: ev.local });
       rings.push({ x: A[0], y: A[1], t: 0, col: KIND[kind].col, big: false });
       ticker.unshift({ kind, ip: ev.ip || "", cc: ev.cc, to: dname, local: ev.local, jail: ev.jail || "" });
       ticker.length = Math.min(ticker.length, 3);
       released++;
     }
 
+    let request;
     async function poll() {
+      if (request) return;
+      request = new AbortController();
+      const { signal } = request;
       try {
-        const r = await fetch(`api/threats?since=${seq}`, { cache: "no-store" });
+        const r = await fetch(`api/threats?since=${seq}`, { cache: "no-store", signal });
         const d = await r.json();
-        if (!WORLD) return;
+        if (signal.aborted || !WORLD) return;
         if (d.enabled !== info?.enabled) {
           queue.length = recent.length = ticker.length = labels.length = arcs.length = rings.length = 0;
-          hot.clear(); heat?.fill(0); released = seq = 0;
+          hot.clear(); heated.length = 0; heat?.fill(0); released = seq = 0;
         }
         info = d;
-        if (active && scene === threats) hudAt = 0;
         if (!d.enabled) { mode = "sim"; return; }
         mode = "live";
         const evs = Array.isArray(d.events) ? d.events : [];
@@ -770,26 +816,30 @@
         while (recent.length && (recent[0].t < cut || recent.length > 1500)) recent.shift();
         if (queue.length > 900) queue.splice(0, queue.length - 900);
         seq = d.seq || seq;
-      } catch (e) { mode = mode === "live" ? "live" : "offline"; }
+      } catch (e) { if (!signal.aborted && mode !== "live") mode = "offline"; }
+      finally { if (!signal.aborted) request = null; }
     }
 
     return {
       label: "THREATS",
       init(w, h) { layout(w, h); },
       enter() { poll(); clearInterval(pollTimer); pollTimer = setInterval(poll, 10000); },
-      leave() { clearInterval(pollTimer); pollTimer = 0; },
+      leave() { clearInterval(pollTimer); pollTimer = 0; request?.abort(); request = null; },
       stir(x, y, vx, vy) {
         if (!WORLD || !land) return;
         // Brushing the map stirs a little static on the land dots.
         const q = Math.floor((x - mapX) / cell), r = Math.floor((y - mapY) / cell);
         for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
           const k = (r + dy) * WORLD.cols + q + dx;
-          if (r + dy >= 0 && r + dy < WORLD.rows && q + dx >= 0 && q + dx < WORLD.cols && land[k]) { heat[k] = Math.min(1.2, heat[k] + 0.15); heatKind[k] = 2; }
+          if (r + dy >= 0 && r + dy < WORLD.rows && q + dx >= 0 && q + dx < WORLD.cols && land[k]) {
+            if (heat[k] < 0.02) heated.push(k);
+            heat[k] = Math.min(1.2, heat[k] + 0.15); heatKind[k] = 2;
+          }
         }
       },
       tap(x, y) { rings.push({ x, y, t: 0, col: PAL.accent, big: true }); },
       frame(c, dt, now) {
-        if (!WORLD) { c.fillStyle = rgba(PAL.bg, 1); c.fillRect(0, 0, W, H); return; }
+        if (!WORLD) { clear(c); return; }
         // Release queued live events evenly across the poll window.
         if (mode === "live") {
           const rate = Math.max(3.2, queue.length / 45);
@@ -812,17 +862,21 @@
         c.drawImage(base, 0, 0);
         const decay = Math.exp(-dt / 350);
         c.globalCompositeOperation = glow();
-        for (let k = 0; k < heat.length; k++) {
+        // Only land dots above the visible threshold need decay.
+        let count = 0;
+        for (const k of heated) {
           const hv = heat[k];
-          if (hv < 0.02) continue;
           heat[k] = hv * decay;
+          if (heat[k] >= 0.02) heated[count++] = k;
           const q = k % WORLD.cols, r = (k / WORLD.cols) | 0;
           dot(c, mapX + (q + 0.5) * cell, mapY + (r + 0.5) * cell, cell * (0.31 + Math.min(0.12, hv * 0.1)),
             kinds[heatKind[k]].col, Math.min(0.92, hv * 0.85));
         }
+        heated.length = count;
+        const fade = Math.exp(-dt / 20);
         for (const h of hot.values()) {
-          h.glow *= Math.exp(-dt / 20);
-          const [x, y] = proj(h.lat, h.lon);
+          h.glow *= fade;
+          const x = mapX + ((h.lon + 180) / 360) * mapW, y = mapY + ((WORLD.latN - h.lat) / (WORLD.latN - WORLD.latS)) * mapH;
           const rad = cell * (4 + Math.min(6, Math.sqrt(h.n))) * (1 + 0.08 * Math.sin(now * 2 + h.lat));
           halo(c, KIND[h.kind].col, x, y, rad, 0.23 + 0.5 * h.glow);
         }
@@ -830,7 +884,7 @@
         // Draw the exact sub-curve between tail and head. Only the few
         // moving comets need gradients, never the dots or hotspots.
         for (let i = arcs.length - 1; i >= 0; i--) {
-          const a = arcs[i];
+          const a = arcs[i], kind = a.kind;
           a.t += dt / a.dur;
           if (a.t >= 1.5) { arcs.splice(i, 1); continue; }
           const head = Math.min(1, a.t), tail = Math.max(0, a.t - 0.5);
@@ -838,20 +892,20 @@
           const x1 = bez(a, head, 0), y1 = bez(a, head, 1);
           const mid = (tail + head) / 2;
           const g = c.createLinearGradient(x0, y0, x1, y1);
-          g.addColorStop(0, rgba(a.col, 0)); g.addColorStop(0.65, rgba(a.col, 0.58)); g.addColorStop(1, rgba(a.col, 1));
+          g.addColorStop(0, kind.tail); g.addColorStop(0.65, kind.mid); g.addColorStop(1, ink(kind.col));
           c.globalAlpha = Math.min(1, (1.5 - a.t) * 2);
-          c.strokeStyle = rgba(a.col, 0.18); c.lineWidth = U;
-          c.beginPath(); c.moveTo(...a.A); c.quadraticCurveTo(...a.C, ...a.B); c.stroke();
+          c.strokeStyle = kind.track; c.lineWidth = U;
+          c.beginPath(); c.moveTo(a.A[0], a.A[1]); c.quadraticCurveTo(a.C[0], a.C[1], a.B[0], a.B[1]); c.stroke();
           c.strokeStyle = g; c.lineWidth = (a.local ? 3 : 1.85) * U;
           c.beginPath(); c.moveTo(x0, y0);
           c.quadraticCurveTo(2 * bez(a, mid, 0) - (x0 + x1) / 2, 2 * bez(a, mid, 1) - (y0 + y1) / 2, x1, y1);
           c.stroke();
           c.lineWidth *= 4; c.globalAlpha *= 0.1; c.stroke(); c.globalAlpha = 1;
           if (a.t < 1) {
-            halo(c, a.col, x1, y1, 19 * U, 0.95);
-            dot(c, x1, y1, (a.local ? 4 : 2.7) * U, PAL.light ? a.col : PAL.bright, 1);
+            halo(c, kind.col, x1, y1, 19 * U, 0.95);
+            dot(c, x1, y1, (a.local ? 4 : 2.7) * U, PAL.light ? kind.col : PAL.bright, 1);
           } else if (!a.hit) {
-            a.hit = true; rings.push({ x: x1, y: y1, t: 0, col: a.col, big: a.local });
+            a.hit = true; rings.push({ x: x1, y: y1, t: 0, col: kind.col, big: a.local });
           }
         }
         for (let i = rings.length - 1; i >= 0; i--) {
@@ -921,31 +975,59 @@
   const flow = (() => {
     let particles = [], fluid, field, buckets, scroll = 0, fadeTime = 0, map = null, cells = [], hoverCell = -1;
     const LEVELS = 8;  // heat buckets per depth layer
-    // Which section a point is in: nearest seed (Voronoi). K ≤ 14.
-    function cellAt(x, y) {
+    // Voronoi cells are convex. A tile with four matching corners
+    // needs no distance tests. Resolve seams (and taps) exactly.
+    const TILE = 24;
+    let tiles, stride, totalWeight;
+    function nearest(x, y) {
       let best = 0, bd = Infinity;
       for (let i = 0; i < cells.length; i++) { const d = (cells[i].x - x) ** 2 + (cells[i].y - y) ** 2; if (d < bd) { bd = d; best = i; } }
       return best;
     }
-    // Share of the particles a section gets: a floor so idle sections
-    // still shimmer, plus CPU (and a little memory) for the busy ones.
-    const weight = (i) => { const sl = map && map.slots[i]; return sl && sl.name ? 1 + sl.cpu * 0.5 + sl.mem * 0.3 : 0.5; };
+    function tileMap() {
+      stride = Math.ceil(W / TILE);
+      const rows = Math.ceil(H / TILE);
+      tiles = new Int8Array(rows * stride);
+      const corners = new Int8Array(stride + 1);
+      for (let y = 0; y <= rows; y++) {
+        let prev = corners[0];
+        for (let x = 0; x <= stride; x++) {
+          const above = corners[x], id = nearest(x * TILE, y * TILE);
+          if (x && y) tiles[(y - 1) * stride + x - 1] = id === prev && id === above && id === corners[x - 1] ? id : -1;
+          prev = above; corners[x] = id;
+        }
+      }
+    }
+    function cellAt(x, y) {
+      if (x < 0 || y < 0 || x >= W || y >= H) return nearest(x, y);
+      const id = tiles[(y / TILE | 0) * stride + (x / TILE | 0)];
+      return id < 0 ? nearest(x, y) : id;
+    }
+    // Weights, spawn speeds and colour buckets are shared by every
+    // particle in a section. Idle sections still get a little shimmer.
+    function updateCells() {
+      totalWeight = 0;
+      for (let i = 0; i < cells.length; i++) {
+        const cell = cells[i], sl = map.slots[i], heat = sl.name ? heatOf(sl.cpu) : 0;
+        cell.weight = sl.name ? 1 + sl.cpu * 0.5 + sl.mem * 0.3 : 0.5;
+        totalWeight += cell.weight;
+        cell.speed = sl.name ? 0.8 + heat * 1.1 : 0.55;
+        cell.bucket = !sl.name ? LEVELS * 2 : sl.name === card.name ? LEVELS * 2 + 2 : Math.round(heat * (LEVELS - 1));
+      }
+    }
     function spawn(p) {
       p.life = rand(4, 12); p.age = 0; p.layer = Math.random() < 0.23 ? 1 : 0;
       if (!cells.length) { p.cell = -1; p.x = rand(0, W); p.y = rand(0, H); p.speed = rand(0.7, 1.25); return; }
-      let total = 0;
-      for (let i = 0; i < cells.length; i++) total += weight(i);
-      let r = Math.random() * total, i = 0;
-      for (; i < cells.length - 1; i++) if ((r -= weight(i)) <= 0) break;
-      // Rejection-sample a point inside the chosen cell.
+      let r = Math.random() * totalWeight, i = 0;
+      for (; i < cells.length - 1; i++) if ((r -= cells[i].weight) <= 0) break;
+      // Keep the original distribution, including the seed fallback.
+      p.x = cells[i].x; p.y = cells[i].y;
       for (let t = 0; t < 40; t++) {
         const x = rand(0, W), y = rand(0, H);
         if (cellAt(x, y) === i) { p.x = x; p.y = y; break; }
-        p.x = cells[i].x; p.y = cells[i].y;
       }
       p.cell = i;
-      const sl = map && map.slots[i];
-      p.speed = rand(0.7, 1.15) * (sl && sl.name ? 0.8 + heatOf(sl.cpu) * 1.1 : 0.55);
+      p.speed = rand(0.7, 1.15) * cells[i].speed;
     }
     // Seeds by best-candidate sampling, each with its own flow heading,
     // so neighbouring sections visibly run different ways.
@@ -968,6 +1050,7 @@
       const k = clamp(Math.round(W * H / (DPR * DPR * 120000)), 5, 14);
       place(Math.min(k, PROCS.groups.length));
       map = new SlotMap(cells.length);
+      tileMap(); updateCells();
       for (const p of particles) spawn(p);
     }
     return {
@@ -980,6 +1063,7 @@
         particles = Array.from({ length: n }, () => { const p = {}; spawn(p); p.age = rand(0, p.life); return p; });
         fluid = new Fluid(48, clamp(Math.round(48 * h / w), 22, 96));
         field = new Fluid(Math.ceil(w / (22 * U)), Math.ceil(h / (22 * U)));
+        field.still = false;
         buckets = Array.from({ length: LEVELS * 2 + 3 }, () => []);
       },
       stir(x, y, vx, vy) {
@@ -993,7 +1077,7 @@
       },
       frame(c, dt) {
         ensureMap();
-        if (map) map.update(dt);
+        if (map) { map.update(dt); updateCells(); }
         fluid.step(dt); scroll += dt * 0.065;
         // Tiny alpha steps round to grey on an 8-bit paper background.
         // Accumulate a few milliseconds before applying each wash.
@@ -1010,7 +1094,6 @@
           u[k] = u2[y < ny - 1 ? k + nx : k] - u2[y ? k - nx : k];
           v[k] = u2[x ? k - 1 : k] - u2[x < nx - 1 ? k + 1 : k];
         }
-        const selCell = map ? map.slots.findIndex((sl) => sl.name && sl.name === card.name) : -1;
         for (const b of buckets) b.length = 0;
         for (const p of particles) {
           const x = p.x / W, y = p.y / H;
@@ -1032,17 +1115,17 @@
           const out = p.x < -5 || p.y < -5 || p.x > W + 5 || p.y > H + 5;
           // Leaving your own section ends the trail: that's the seam.
           if (p.age > p.life || out || (cell && cellAt(p.x, p.y) !== p.cell)) { spawn(p); p.px = p.x; p.py = p.y; continue; }
-          const sl = map && p.cell >= 0 ? map.slots[p.cell] : null;
-          if (p.cell === selCell && selCell >= 0) buckets[LEVELS * 2 + 2].push(p);
-          else if (!sl || !sl.name) buckets[LEVELS * 2 + p.layer].push(p);
-          else buckets[Math.round(heatOf(sl.cpu) * (LEVELS - 1)) + p.layer * LEVELS].push(p);
+          const bucket = cell ? cell.bucket : LEVELS * 2;
+          if (bucket < LEVELS) buckets[bucket + p.layer * LEVELS].push(p);
+          else if (bucket === LEVELS * 2) buckets[bucket + p.layer].push(p);
+          else buckets[bucket].push(p);
         }
         c.globalCompositeOperation = glow();
         buckets.forEach((b, i) => {
           if (!b.length) return;
           const idle = i === LEVELS * 2 || i === LEVELS * 2 + 1, picked = i === LEVELS * 2 + 2;
           const front = picked || i === LEVELS * 2 + 1 || (!idle && i >= LEVELS);
-          const ps = picked && map.slots[selCell];
+          const ps = picked && map.slots[b[0].cell];
           const col = picked ? mix(HEAT[heatIdx(ps ? ps.cpu : 0)], PAL.bright, 0.45) : idle ? PAL.idle : HEAT[Math.round((i % LEVELS) / (LEVELS - 1) * (HEAT_STEPS - 1))];
           c.beginPath();
           for (const p of b) { c.moveTo(p.px, p.py); c.lineTo(p.x, p.y); }
@@ -1069,34 +1152,43 @@
     const M = 140, ROWS = 56, EVERY = 0.9;   // samples per line, lines, s per line
     let rows = [], acc = 0, tilt = 0.5, tiltT = 0.5;
     const log01 = (b) => clamp(Math.log10(1 + b / 300) / 5.2, 0, 1);  // ~300 B/s … ~50 MB/s
-    function sample(t) {
-      const st = STATS, prof = new Float32Array(M);
+    let weights;
+    function sample(t, row) {
+      const st = STATS, prof = row.prof;
       const per = st && st.cpu && Array.isArray(st.cpu.per) ? st.cpu.per : [];
-      const n = Math.max(1, per.length);
+      // The core positions and widths only change with the core count.
+      const n = per.length;
+      if (!weights || weights.length !== M * n) {
+        weights = new Float64Array(M * n);
+        for (let i = 0; i < M; i++) for (let k = 0; k < n; k++) {
+          const cxk = 0.22 + 0.56 * (k + 0.5) / n, w = 0.28 / n;
+          weights[i * n + k] = Math.exp(-(((i / (M - 1) - cxk) / w) ** 2));
+        }
+      }
+      let peak = 0;
       const rx = st && st.net ? log01(st.net.rx || 0) : 0, tx = st && st.net ? log01(st.net.tx || 0) : 0;
       for (let i = 0; i < M; i++) {
         const x = i / (M - 1);
         // Cores live in the middle 56 %, one soft peak each.
         let v = 0;
-        for (let k = 0; k < per.length; k++) {
-          const cxk = 0.22 + 0.56 * (k + 0.5) / n, w = 0.28 / n;
-          v += (per[k] / 100) * Math.exp(-(((x - cxk) / w) ** 2));
-        }
+        for (let k = 0; k < n; k++) v += (per[k] / 100) * weights[i * n + k];
         v += rx * 0.55 * Math.exp(-(((x - 0.12) / 0.05) ** 2)) + tx * 0.55 * Math.exp(-(((x - 0.88) / 0.05) ** 2));
         // A little texture so quiet lines still read as alive.
         v += 0.035 * (noise3(i * 0.18, t * 0.6, 3) + 1) * Math.sin(Math.PI * x) ** 2;
         prof[i] = v;
+        peak = Math.max(peak, prof[i]);
       }
-      return prof;
+      row.tone = peak > 0.75 ? heatIdx(peak * 100) : -1;
+      return row;
     }
     return {
       label: "SIGNAL",
-      init() { if (!rows.length) for (let i = 0; i < ROWS; i++) rows.push(new Float32Array(M)); },
+      init() { if (!rows.length) for (let i = 0; i < ROWS; i++) rows.push({ prof: new Float32Array(M), tone: -1 }); },
       stir(x, y, vx, vy, down) { if (down) tiltT = clamp(tiltT + vy / H * 0.02, 0.15, 0.95); },
       tap() {},
       frame(c, dt, t) {
         acc += dt;
-        while (acc >= EVERY) { acc -= EVERY; rows.shift(); rows.push(sample(t)); }
+        while (acc >= EVERY) { acc -= EVERY; rows.push(sample(t, rows.shift())); }
         tilt = lerp(tilt, tiltT, 1 - Math.exp(-dt * 4));
         clear(c);
         const phase = acc / EVERY;                  // smooth scroll between lines
@@ -1108,16 +1200,22 @@
           if (d <= 0) continue;
           const depth = d ** 1.6;
           const y0 = lerp(top, bot, depth), wide = lerp(0.42, 0.94, depth) * W, x0 = (W - wide) / 2;
-          const prof = rows[r], a = amp * lerp(0.35, 1, depth);
+          const row = rows[r], prof = row.prof, a = amp * lerp(0.35, 1, depth);
           c.beginPath(); c.moveTo(x0, y0);
           for (let i = 0; i < M; i++) c.lineTo(x0 + wide * i / (M - 1), y0 - prof[i] * a);
           c.lineTo(x0 + wide, y0);
-          c.fillStyle = rgba(PAL.bg, 1); c.fill();
-          let peak = 0; for (let i = 0; i < M; i++) peak = Math.max(peak, prof[i]);
-          const newest = r === ROWS - 1;
-          const col = newest ? PAL.accent : mix(PAL.dim, peak > 0.75 ? HEAT[heatIdx(peak * 100)] : PAL.fg, depth);
-          c.strokeStyle = rgba(col, lerp(0.25, 0.95, depth)); c.lineWidth = lerp(0.7, 1.7, depth) * U;
-          c.stroke();
+          c.fill();
+          if (r === ROWS - 1) c.strokeStyle = ink(PAL.accent);
+          else {
+            // Most lines keep the same RGB for many frames as they recede.
+            const col = row.tone < 0 ? PAL.fg : HEAT[row.tone];
+            const red = lerp(PAL.dim[0], col[0], depth) | 0, green = lerp(PAL.dim[1], col[1], depth) | 0;
+            const blue = lerp(PAL.dim[2], col[2], depth) | 0, key = red << 16 | green << 8 | blue;
+            if (key !== row.key) { row.key = key; row.ink = `rgb(${red},${green},${blue})`; }
+            c.strokeStyle = row.ink;
+          }
+          c.globalAlpha = opacity(lerp(0.25, 0.95, depth)); c.lineWidth = lerp(0.7, 1.7, depth) * U;
+          c.stroke(); c.globalAlpha = 1;
         }
       },
       hud() {
@@ -1143,6 +1241,40 @@
       c.beginPath(); c.arc(x, y, r, 0, TAU); c.stroke();
     }
 
+    let dial;
+    function drawDial(c) {
+      clear(c);
+      halo(c, PAL.deep, cx, cy, R * 1.6, 0.22);
+      dot(c, cx, cy, R, PAL.accent, 0.035);
+      ring(c, cx, cy, R, PAL.accent, 0.66, 1.4);
+      ring(c, cx, cy, R * 1.07, PAL.ice, 0.2);
+      c.font = `${fs * 0.88}px ${FONT}`; c.textAlign = "center";
+      c.fillStyle = rgba(PAL.ice, 0.72);
+      for (let step = 0; step < 2; step++) {
+        c.beginPath();
+        for (let i = 0; i < 180; i++) {
+          if ((i % 5 === 0) !== !!step) continue;
+          const a = (i / 180 - 0.25) * TAU, dx = Math.cos(a) * R, dy = Math.sin(a) * R;
+          c.moveTo(cx + dx * 1.015, cy + dy * 1.015);
+          c.lineTo(cx + dx * (step ? 1.06 : 1.032), cy + dy * (step ? 1.06 : 1.032));
+          if (i % 15 === 0) {
+            c.moveTo(cx, cy); c.lineTo(cx + dx, cy + dy);
+            if (W > H * 1.65 || Math.abs(dx) < R * 0.8) c.fillText(String(i * 2).padStart(3, "0") + "°", cx + dx * 1.14, cy + dy * 1.14 + fs * 0.31);
+          }
+        }
+        c.lineWidth = U; c.strokeStyle = rgba(PAL.accent, step ? 0.24 : 0.5); c.stroke();
+      }
+      c.setLineDash([2 * U, 5 * U]);
+      for (let i = 1; i < 6; i += 2) ring(c, cx, cy, R * i / 6, PAL.ice, 0.24);
+      c.setLineDash([]);
+      c.textAlign = "left";
+      for (const ms of [0.01, 0.1, 1, 10]) {
+        const r = rOf(ms) * R;
+        ring(c, cx, cy, r, PAL.ice, 0.32);
+        c.fillText(ms + " ms", cx + fs * 0.4, cy - r - fs * 0.24);
+      }
+    }
+
     // Pack labels independently on each side. If a column fills up,
     // keep the blips and show as many complete names as will fit.
     function annotate(c, side, dir) {
@@ -1155,11 +1287,14 @@
       c.font = `${fs}px ${FONT}`;
       for (let i = 0; i < n; i++) {
         const p = side[i], h = p.host;
-        const value = h.up === false ? "DOWN" : h.ms != null ? h.ms.toFixed(h.ms < 1 ? 2 : 0) + " ms" : "…";
-        const name = String(h.name || h.host);
-        const limit = Math.max(4, Math.min(22, Math.floor((cx - R * 0.24) / (fs * 0.61)) - value.length - 3));
-        const text = (name.length > limit ? name.slice(0, limit - 1) + "…" : name) + "  " + value;
-        const width = c.measureText(text).width;
+        if (!p.text) {
+          const value = h.up === false ? "DOWN" : h.ms != null ? h.ms.toFixed(h.ms < 1 ? 2 : 0) + " ms" : "…";
+          const name = String(h.name || h.host);
+          const limit = Math.max(4, Math.min(22, Math.floor((cx - R * 0.24) / (fs * 0.61)) - value.length - 3));
+          p.text = (name.length > limit ? name.slice(0, limit - 1) + "…" : name) + "  " + value;
+          p.width = c.measureText(p.text).width;
+        }
+        const { text, width } = p;
         const x = cx + dir * Math.min(R * 1.24, cx - width - fs);
         const y = clamp(p.y, last + gap, bottom - (n - i - 1) * gap);
         last = y;
@@ -1179,7 +1314,13 @@
       init(w, h) {
         R = Math.min(w, h) * 0.39; cx = w / 2; cy = h / 2;
         fs = Math.max(10 * DPR, 14 * U);
-        ghosts = Array.from({ length: 140 }, () => ({ a: rand(0, TAU), r: Math.sqrt(Math.random()), lit: 0 }));
+        for (const p of lit.values()) p.text = null;
+        dial = document.createElement("canvas"); dial.width = w; dial.height = h;
+        drawDial(dial.getContext("2d", { alpha: false }));
+        ghosts = Array.from({ length: 140 }, () => {
+          const a = rand(0, TAU), r = Math.sqrt(Math.random());
+          return { a, x: cx + Math.cos(a) * r * R, y: cy + Math.sin(a) * r * R, lit: 0 };
+        });
       },
       stir(x, y, vx, vy) {
         const dx = x - cx, dy = y - cy;
@@ -1191,36 +1332,7 @@
         const prev = ang, delta = dt * (TAU / 6 + spin);
         ang = (ang + delta + TAU) % TAU;
         const passed = (a) => ((delta < 0 ? prev - a : a - prev) + 2 * TAU) % TAU <= Math.abs(delta);
-        clear(c);
-        halo(c, PAL.deep, cx, cy, R * 1.6, 0.22);
-        dot(c, cx, cy, R, PAL.accent, 0.035);
-        ring(c, cx, cy, R, PAL.accent, 0.66, 1.4);
-        ring(c, cx, cy, R * 1.07, PAL.ice, 0.2);
-        c.font = `${fs * 0.88}px ${FONT}`; c.textAlign = "center";
-        c.fillStyle = rgba(PAL.ice, 0.72);
-        for (let step = 0; step < 2; step++) {
-          c.beginPath();
-          for (let i = 0; i < 180; i++) {
-            if ((i % 5 === 0) !== !!step) continue;
-            const a = (i / 180 - 0.25) * TAU, dx = Math.cos(a) * R, dy = Math.sin(a) * R;
-            c.moveTo(cx + dx * 1.015, cy + dy * 1.015);
-            c.lineTo(cx + dx * (step ? 1.06 : 1.032), cy + dy * (step ? 1.06 : 1.032));
-            if (i % 15 === 0) {
-              c.moveTo(cx, cy); c.lineTo(cx + dx, cy + dy);
-              if (W > H * 1.65 || Math.abs(dx) < R * 0.8) c.fillText(String(i * 2).padStart(3, "0") + "°", cx + dx * 1.14, cy + dy * 1.14 + fs * 0.31);
-            }
-          }
-          c.lineWidth = U; c.strokeStyle = rgba(PAL.accent, step ? 0.24 : 0.5); c.stroke();
-        }
-        c.setLineDash([2 * U, 5 * U]);
-        for (let i = 1; i < 6; i += 2) ring(c, cx, cy, R * i / 6, PAL.ice, 0.24);
-        c.setLineDash([]);
-        c.textAlign = "left";
-        for (const ms of [0.01, 0.1, 1, 10]) {
-          const r = rOf(ms) * R;
-          ring(c, cx, cy, r, PAL.ice, 0.32);
-          c.fillText(ms + " ms", cx + fs * 0.4, cy - r - fs * 0.24);
-        }
+        c.drawImage(dial, 0, 0);
 
         // Continuous phosphor decay behind the sweep, even in reverse.
         c.globalCompositeOperation = glow();
@@ -1234,11 +1346,13 @@
         c.beginPath(); c.moveTo(cx, cy); c.lineTo(x, y); c.stroke();
         halo(c, PAL.accent, x, y, 28 * U, 0.9);
         dot(c, x, y, 3 * U, PAL.bright, 1);
+        const decay = Math.exp(-dt * 0.8);
         for (const g of ghosts) {
           if (passed(g.a)) g.lit = rand(0.15, 0.55);
-          g.lit *= Math.exp(-dt * 0.8);
-          if (g.lit > 0.025) dot(c, cx + Math.cos(g.a) * g.r * R, cy + Math.sin(g.a) * g.r * R, U * 1.45, PAL.ice, g.lit);
+          g.lit *= decay;
+          if (g.lit > 0.025) dot(c, g.x, g.y, U * 1.45, PAL.ice, g.lit);
         }
+        const ease = 1 - Math.exp(-dt * 5), fade = Math.exp(-dt * 0.64);
         left.length = right.length = 0;
         for (const h of hosts()) {
           const key = h.name || h.host;
@@ -1247,10 +1361,12 @@
             p = { a: (hash(key) % 3600) / 3600 * TAU, lit: 0, r: rOf(h.ms) };
             lit.set(key, p);
           }
-          p.host = h;
-          p.r = lerp(p.r, rOf(h.ms), 1 - Math.exp(-dt * 5));
+          if (h !== p.host) {
+            p.host = h; p.range = rOf(h.ms); p.text = null;
+          }
+          p.r = lerp(p.r, p.range, ease);
           p.x = cx + Math.cos(p.a) * p.r * R; p.y = cy + Math.sin(p.a) * p.r * R;
-          p.lit = passed(p.a) ? 1 : p.lit * Math.exp(-dt * 0.64);
+          p.lit = passed(p.a) ? 1 : p.lit * fade;
           const down = h.up === false, brightness = down ? 0.68 + 0.32 * Math.sin(t * 4) : 0.76 + 0.24 * p.lit;
           p.col = down ? PAL.crit : h.up == null ? PAL.dim : PAL.good;
           halo(c, p.col, p.x, p.y, (21 + 22 * p.lit) * U, brightness * 0.76);
@@ -1278,8 +1394,9 @@
   // ══════════════════════════════════════════════════════════════
   const cipher = (() => {
     const GLYPHS = "0123456789ABCDEFZXVYHΛΨΣΔΩπμλΓΦ:<>=+*%#?{}[]";
-    let cols = [], fs = 18, wind = 0, windX = -1;
-    // Weighted pool: {text, proc?, host?, w}. Rebuilt per pick; tiny.
+    let cols = [], fs = 18, wind = 0, windX = -1, rain;
+    // A shared weighted pool, invalidated by the next stats or process tick.
+    let pool, poolStats, poolGroups, total;
     function words() {
       const w = [], st = STATS;
       const groups = PROCS.groups.length ? PROCS.groups : (st && Array.isArray(st.procs_top) ? st.procs_top : []);
@@ -1301,9 +1418,12 @@
       }
       return w.length ? w : [{ text: "VIGOSK", w: 1 }];
     }
-    function decode(col, only) {
-      const pool = only ? [only] : words();
-      let r = Math.random() * pool.reduce((a, x) => a + x.w, 0), pick = pool[0];
+    function decode(col) {
+      if (poolStats !== STATS || poolGroups !== PROCS.groups) {
+        poolStats = STATS; poolGroups = PROCS.groups;
+        pool = words(); total = pool.reduce((a, x) => a + x.w, 0);
+      }
+      let r = Math.random() * total, pick = pool[0];
       for (const x of pool) if ((r -= x.w) <= 0) { pick = x; break; }
       col.entry = pick; col.word = pick.text.slice(0, 28);
       col.start = Math.max(0, Math.floor(col.y));
@@ -1321,7 +1441,7 @@
       col.y = top ? rand(-8, 0) : rand(-3, H / col.size + 6);
       col.sp = col.far ? rand(4, 10) : rand(8, 21);
       col.len = Math.floor(rand(10, 26)); col.seed = Math.floor(rand(0, 65535));
-      col.word = null; col.entry = null;
+      col.word = null; col.entry = null; col.head = null;
       if (!col.far && Math.random() < 0.38) {
         decode(col);
         if (top) col.start = Math.floor(rand(0, Math.max(1, H / fs - col.word.length)));
@@ -1333,19 +1453,30 @@
       leave() { procsOn(false); },
       init(w) {
         fs = Math.max(Math.round(18 * U), Math.round(13 * DPR));
+        // Above 1080p, copying a full second surface costs more than
+        // drawing the distant glyphs directly from the atlas.
+        rain = null;
+        if (w * H <= 1920 * 1080) {
+          const layer = document.createElement("canvas");
+          layer.width = w; layer.height = H;
+          rain = layer.getContext("2d", { alpha: false });
+          clear(rain);
+        }
         // Pre-render both sizes and their fade ramps. A stable sequence
         // per column keeps letters in place as the head descends.
         cols = [];
         for (const far of [true, false]) {
           const size = far ? Math.round(fs * 0.62) : fs;
-          const atlas = document.createElement("canvas");
-          atlas.width = GLYPHS.length * size; atlas.height = 24 * size;
-          const b = atlas.getContext("2d");
+          const width = GLYPHS.length * size, height = 24 * size;
+          const sheet = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(width, height) : document.createElement("canvas");
+          if (!sheet.transferToImageBitmap) { sheet.width = width; sheet.height = height; }
+          const b = sheet.getContext("2d");
           b.font = `${size * 0.93}px ${FONT}`; b.textAlign = "center";
           for (let row = 0; row < 24; row++) {
             b.fillStyle = rgba(row ? PAL.accent : PAL.bright, (far ? 0.24 : 1) * (1 - row / 24) ** 1.7);
             for (let i = 0; i < GLYPHS.length; i++) b.fillText(GLYPHS[i], (i + 0.5) * size, size * (row + 0.84));
           }
+          const atlas = sheet.transferToImageBitmap ? sheet.transferToImageBitmap() : sheet;
           for (let x = size / 2; x < w; x += size) {
             const col = { size, x, far, atlas };
             reset(col, false); cols.push(col);
@@ -1361,25 +1492,38 @@
         }
       },
       frame(c, dt) {
-        clear(c);
         wind *= Math.exp(-dt * 2);
+        // The distant layer has no glow or live text. Between gusts,
+        // only repaint the columns that have advanced to a new row.
+        const calm = rain && Math.abs(wind) * fs * 0.85 < 0.5;
+        if (!calm) clear(c);
         c.font = `bold ${fs * 0.94}px ${FONT}`; c.textAlign = "center";
+        let farLayer = calm;
         for (const col of cols) {
+          if (!col.far && farLayer) {
+            c.drawImage(rain.canvas, 0, 0);
+            farLayer = false;
+          }
           const near = windX >= 0 ? Math.exp(-(((col.x - windX) / (W * 0.12)) ** 2)) : 0;
           col.y += dt * col.sp * (1 + Math.abs(wind) * near * 2);
           const { size, far, word } = col, head = Math.floor(col.y);
+          if (far && calm) {
+            if (head === col.head) continue;
+            col.head = head;
+            rain.fillRect(col.x - size / 2, 0, size, H);
+          }
           if (head > H / size + col.len) { reset(col, true); continue; }
+          if (head < 0) continue;
+          const dest = far && calm ? rain : c;
           const x = col.x + Math.round(wind * near * size * 0.85);
           const wc = word ? wordCol(col.entry) : null;
-          if (word) c.fillStyle = rgba(wc, 1);
-          if (!far && head >= 0) {
+          if (word) c.fillStyle = ink(wc);
+          if (!far && col.y * size < H + size * 2.1) {
             const decoding = word && head >= col.start && head < col.start + word.length;
             halo(c, decoding ? wc : PAL.accent, x, col.y * size, size * 2.1, 0.44);
           }
-          for (let i = 0; i < col.len; i++) {
+          for (let i = Math.max(0, head - Math.floor(H / size)); i < col.len && i <= head; i++) {
             const row = head - i;
-            if (row < 0) break;
-            if (row * size > H) continue;
             const wi = row - col.start;
             if (word && wi >= 0 && wi < word.length) {
               c.globalAlpha = Math.min(1, (col.len - i) * 0.24);
@@ -1387,7 +1531,7 @@
             } else {
               const code = Math.imul(row + col.seed, 2654435761) >>> 16;
               const shade = Math.floor(24 * i / col.len);
-              c.drawImage(col.atlas, (code % GLYPHS.length) * size, shade * size, size, size, x - size / 2, row * size, size, size);
+              dest.drawImage(col.atlas, (code % GLYPHS.length) * size, shade * size, size, size, x - size / 2, row * size, size, size);
             }
           }
         }
@@ -1425,8 +1569,8 @@
     function sync() {
       if (PROCS.ts === ts) return;
       ts = PROCS.ts;
-      const live = new Set();
-      for (const r of PROCS.rows) live.add(r.pid);
+      const live = new Set(), names = new Set();
+      for (const r of PROCS.rows) { live.add(r.pid); names.add(r.name); }
       for (const [pid, pt] of pts) if (!live.has(pid)) { const cl = CELLS[pt.cell]; cl.used[pt.slot] = 0; cl.n--; pts.delete(pid); }
       for (const r of PROCS.rows) {
         let pt = pts.get(r.pid);
@@ -1449,36 +1593,32 @@
         }
         pt.name = r.name; pt.user = r.user; pt.cpuT = r.cpu; pt.mem = r.mem;
       }
-      for (const name of [...groupCell.keys()]) if (!PROCS.byName.has(name) && ![...pts.values()].some((p) => p.name === name)) groupCell.delete(name);
+      for (const name of groupCell.keys()) if (!PROCS.byName.has(name) && !names.has(name)) groupCell.delete(name);
     }
 
     // 4D rotate (XW + ZW planes), perspective into 3D, orbit camera,
     // perspective onto the screen. Writes into `o` to avoid garbage.
-    const cw = [0, 0];
+    let ca, sa, cb, sb, cy, sy, cp, sp, distance;
     function project(p, o) {
-      const ca = Math.cos(rot), sa = Math.sin(rot), cb = Math.cos(rot * 0.62), sb = Math.sin(rot * 0.62);
       let x = p[0] * ca - p[3] * sa, w = p[0] * sa + p[3] * ca;
       let z = p[2] * cb - w * sb; w = p[2] * sb + w * cb;
       const k = 1.9 / (2.9 - w);
       x *= k; let y = p[1] * k; z *= k;
       x -= fx; y -= fy; z -= fz;
-      const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
       const x1 = x * cy + z * sy, z1 = -x * sy + z * cy;
       const y2 = y * cp - z1 * sp, z2 = y * sp + z1 * cp;
-      const d = 4.4 / zoom + z2;
+      const d = distance + z2;
       o[3] = w;
       if (d < 0.08) { o[2] = -1; return o; }
       o[0] = W / 2 + x1 / d * F; o[1] = H / 2 + y2 / d * F; o[2] = d;
-      cw[0] = x; cw[1] = z;
       return o;
     }
     // 3D (post-4D) position of a point, for following a dive target.
     function world(p) {
-      const ca = Math.cos(rot), sa = Math.sin(rot), cb = Math.cos(rot * 0.62), sb = Math.sin(rot * 0.62);
       const x = p[0] * ca - p[3] * sa; let w = p[0] * sa + p[3] * ca;
       const z = p[2] * cb - w * sb; w = p[2] * sb + w * cb;
       const k = 1.9 / (2.9 - w);
-      return [x * k, p[1] * k, z * k];
+      tmp[0] = x * k; tmp[1] = p[1] * k; tmp[2] = z * k;
     }
     function pick(x, y, rad) {
       let best = null, bd = rad * rad;
@@ -1489,12 +1629,29 @@
       }
       return best;
     }
-    const tmp = [0, 0, 0, 0];
+    const tmp = [0, 0, 0, 0], labels = [];
+    // Equal-height labels can overlap only in neighbouring bands.
+    // Link accepted boxes by band, preserving the 48-name priority cut.
+    const boxes = Array.from({ length: 48 }, () => ({}));
+    let bands;
+    function overlaps(band, x, end, y, h) {
+      for (let row = band - 1; row <= band + 1; row++) {
+        for (let i = bands[row]; i >= 0; i = boxes[i].next) {
+          const b = boxes[i];
+          if (x < b.end && end > b.x && y - h < b.y && y > b.y - h) return true;
+        }
+      }
+      return false;
+    }
     return {
       label: "TESSERACT",
       enter() { procsOn(true, true); },
       leave() { procsOn(false); },
-      init(w, h) { F = Math.min(w, h) * 1.25; },
+      init(w, h) {
+        F = Math.min(w, h) * 1.25;
+        bands = new Int8Array(Math.ceil((h + 80) / (13 * U)) + 3);
+        for (const pt of pts.values()) pt.label = null;
+      },
       reset() { zoomT = 1; focus = null; },
       stir(x, y, vx, vy, down) {
         if (down) { vyaw = vx / W * 3; vpitch = vy / H * 2; }
@@ -1516,15 +1673,18 @@
         rot += dt * 0.16 / zoom ** 1.3;          // holds still-ish when you're inside
         yaw += vyaw * dt; pitch = clamp(pitch + vpitch * dt, -1.2, 1.2);
         vyaw = lerp(vyaw, 0.05 / zoom, 1 - Math.exp(-dt * 1.5)); vpitch *= Math.exp(-dt * 3);
-        const tgt = focus && pts.has(focus.pid) ? world(focus.p4) : [0, 0, 0];
+        ca = Math.cos(rot); sa = Math.sin(rot); cb = Math.cos(rot * 0.62); sb = Math.sin(rot * 0.62);
+        cy = Math.cos(yaw); sy = Math.sin(yaw); cp = Math.cos(pitch); sp = Math.sin(pitch);
+        distance = 4.4 / zoom;
         if (focus && !pts.has(focus.pid)) focus = null;
+        if (focus) world(focus.p4);
         const kf = 1 - Math.exp(-dt * 3);
-        fx = lerp(fx, tgt[0], kf); fy = lerp(fy, tgt[1], kf); fz = lerp(fz, tgt[2], kf);
+        fx = lerp(fx, focus ? tmp[0] : 0, kf); fy = lerp(fy, focus ? tmp[1] : 0, kf); fz = lerp(fz, focus ? tmp[2] : 0, kf);
 
         clear(c);
         halo(c, PAL.deep, W / 2, H / 2, Math.min(W, H) * 0.7, 0.12);
         // Hypercube frame: inner (w<0) and outer cubes tinted apart.
-        V.forEach((v, i) => project(v, vp[i]));
+        for (let i = 0; i < V.length; i++) project(V[i], vp[i]);
         c.lineWidth = 1.3 * U;
         for (const [i, j] of E) {
           const a = vp[i], b = vp[j];
@@ -1535,17 +1695,18 @@
         for (const a of vp) if (a[2] > 0) dot(c, a[0], a[1], 2.4 * U, PAL.ice, 0.8);
 
         // Processes. Size follows perspective; colour and glow follow CPU.
-        const labels = [];
+        labels.length = 0;
+        const ease = 1 - Math.exp(-dt * 2.5);
         c.globalCompositeOperation = glow();
         for (const pt of pts.values()) {
-          pt.cpu = lerp(pt.cpu, pt.cpuT || 0, 1 - Math.exp(-dt * 2.5));
+          pt.cpu = lerp(pt.cpu, pt.cpuT || 0, ease);
           project(pt.p4, tmp);
           pt.vis = tmp[2] > 0 && tmp[0] > -40 && tmp[0] < W + 40 && tmp[1] > -40 && tmp[1] < H + 40;
           if (!pt.vis) continue;
           pt.sx = tmp[0]; pt.sy = tmp[1]; pt.z = tmp[2];
-          const h = heatOf(pt.cpu), col = HEAT[heatIdx(pt.cpu)];
+          const h = heatOf(pt.cpu), col = HEAT[Math.round(h * (HEAT_STEPS - 1))];
           const r = clamp((0.016 + h * 0.022) * F / tmp[2], 0.9 * U, (7 + h * 7) * U);
-          const fog = clamp(1.6 - tmp[2] / (4.4 / zoom + 1.5), 0.25, 1);
+          const fog = clamp(1.6 - tmp[2] / (distance + 1.5), 0.25, 1);
           if (h > 0.15 || pt === hover || (card.name && pt.name === card.name)) halo(c, col, pt.sx, pt.sy, r * 6, (0.2 + h * 0.6) * fog);
           dot(c, pt.sx, pt.sy, r, col, 0.9 * fog);
           pt.r = r;
@@ -1558,20 +1719,31 @@
         if (labels.length) {
           labels.sort((a, b) => b.r - a.r || b.cpu - a.cpu);
           c.font = `600 ${Math.round(11 * U)}px ${FONT}`; c.textAlign = "left"; c.lineJoin = "round";
-          const taken = [], alpha = clamp((zoom - 1.7) * 1.2, 0, 1);
+          const alpha = clamp((zoom - 1.7) * 1.2, 0, 1), hgt = 13 * U;
+          bands.fill(-1);
+          let count = 0;
+          c.lineWidth = 3 * U; c.strokeStyle = rgba(PAL.bg, 0.85 * alpha);
           for (const pt of labels) {
-            if (taken.length >= 48) break;
-            const txt = pt.cpu >= 1 ? `${pt.name} ${pt.cpu.toFixed(0)}%` : pt.name;
-            const w = c.measureText(txt).width, x = pt.sx + pt.r + 4 * U, y = pt.sy + 4 * U, hgt = 13 * U;
-            if (taken.some((b) => x < b[2] && x + w > b[0] && y - hgt < b[3] && y > b[1])) continue;
-            taken.push([x, y - hgt, x + w, y]);
-            c.lineWidth = 3 * U; c.strokeStyle = rgba(PAL.bg, 0.85 * alpha); c.strokeText(txt, x, y);
-            c.fillStyle = rgba(mix(HEAT[heatIdx(pt.cpu)], PAL.bright, 0.4), alpha); c.fillText(txt, x, y);
+            if (count >= boxes.length) break;
+            const pct = pt.cpu >= 1 ? Math.round(pt.cpu) : 0;
+            if (pt.labelName !== pt.name || pt.pct !== pct || !pt.label) {
+              pt.labelName = pt.name; pt.pct = pct;
+              pt.label = pct ? `${pt.name} ${pct}%` : pt.name;
+              pt.width = c.measureText(pt.label).width;
+            }
+            const x = pt.sx + pt.r + 4 * U, y = pt.sy + 4 * U;
+            const band = 1 + Math.floor((pt.sy + 40) / hgt);
+            if (overlaps(band, x, x + pt.width, y, hgt)) continue;
+            const b = boxes[count];
+            b.x = x; b.end = x + pt.width; b.y = y; b.next = bands[band]; bands[band] = count++;
+            c.strokeText(pt.label, x, y);
+            c.fillStyle = rgba(mix(HEAT[heatIdx(pt.cpu)], PAL.bright, 0.4), alpha); c.fillText(pt.label, x, y);
           }
         }
       },
       hud() {
-        const busy = [...pts.values()].filter((p) => p.cpu >= 1).length;
+        let busy = 0;
+        for (const pt of pts.values()) if (pt.cpu >= 1) busy++;
         return `${heading("TESSERACT")}<div class="amb-sub">${pts.size} processes in 8 cells · ${busy} using CPU · zoom ${zoom.toFixed(1)}×</div>
           ${heatKey(HEAT)}
           ${zoomT > 1.05 || focus ? `<button class="amb-badge amb-reset" data-amb-action="scene-reset">RESET VIEW</button>` : ""}
@@ -1672,6 +1844,10 @@
       raf = requestAnimationFrame(loop); renderDock(); showDock();
     } else {
       cancelAnimationFrame(raf); raf = 0; sceneCall("leave");
+      clearTimeout(dockTimer); clearTimeout(rzT);
+      configRequest?.abort(); configRequest = null;
+      still?.remove(); still = null;
+      touches.clear(); ptr.down = false; ptr.pinch = ptr.t = 0;
     }
   }
 
@@ -1684,7 +1860,7 @@
       + (auto ? `<button class="amb-chip amb-interval" data-amb-action="interval" title="Time between scenes — tap to change">${autoMin} MIN</button>` : "");
   }
   function showDock() {
-    if (!dockEl) return;
+    if (!active || !dockEl) return;
     root.classList.add("amb-awake");
     clearTimeout(dockTimer);
     dockTimer = setTimeout(() => root.classList.remove("amb-awake"), 3500);
@@ -1695,13 +1871,19 @@
     lastSwitch = performance.now(); renderDock(); showDock();
   }
 
+  let configRequest;
   async function enableThreatFeed() {
+    if (!active || configRequest) return;
+    configRequest = new AbortController();
+    const { signal } = configRequest;
     try {
-      const cfg = await (await fetch("api/config", { cache: "no-store" })).json();
+      const cfg = await (await fetch("api/config", { cache: "no-store", signal })).json();
+      if (signal.aborted) return;
       cfg.threats = { enabled: true };
-      await fetch("api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cfg) });
-      if (active && scene === threats) sceneCall("enter");
+      await fetch("api/config", { signal, method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cfg) });
+      if (!signal.aborted && active && scene === threats) sceneCall("enter");
     } catch (e) { /* stays simulated */ }
+    finally { if (!signal.aborted) configRequest = null; }
   }
 
   // Settings live in a large top-right button (the header is hidden in
@@ -1788,14 +1970,16 @@
   });
 
   new MutationObserver((muts) => {
-    if (muts.some((m) => m.attributeName === "data-theme") && active) { readPalette(); resize(); }
+    const wasActive = active;
     sync();
+    if (active && wasActive && muts.some((m) => m.attributeName === "data-theme")) { readPalette(); resize(); }
   }).observe(html, { attributes: true, attributeFilter: ["data-layout", "data-theme"] });
   document.addEventListener("visibilitychange", sync);
   let rzT = 0;
-  window.addEventListener("resize", () => { clearTimeout(rzT); rzT = setTimeout(() => { if (active) resize(); }, 150); });
+  window.addEventListener("resize", () => {
+    if (!active) return;
+    clearTimeout(rzT); rzT = setTimeout(resize, 150);
+  });
 
-  readPalette();
-  renderDock();
   sync();
 })();
