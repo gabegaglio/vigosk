@@ -118,6 +118,19 @@
     c.beginPath(); c.arc(x, y, r, 0, TAU); c.fill();
   }
 
+  // Convex hull (monotone chain) of [x, y] points — used to draw each
+  // process's section of the brain as one filled, outlined area.
+  function hull(pts) {
+    if (pts.length < 3) return pts;
+    pts.sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const cross = (o, a, b) => (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    const lo = [], hi = [];
+    for (const p of pts) { while (lo.length > 1 && cross(lo[lo.length - 2], lo[lo.length - 1], p) <= 0) lo.pop(); lo.push(p); }
+    for (let i = pts.length - 1; i >= 0; i--) { const p = pts[i]; while (hi.length > 1 && cross(hi[hi.length - 2], hi[hi.length - 1], p) <= 0) hi.pop(); hi.push(p); }
+    lo.pop(); hi.pop();
+    return lo.concat(hi);
+  }
+
   function clear(c) {
     c.fillStyle = rgba(PAL.bg, 1); c.fillRect(0, 0, W, H);
   }
@@ -522,16 +535,28 @@
           c.fillRect(x, y, size, size);
         }
 
-        // Heat clouds under the wiring — the "heatmap" read of the brain.
+        // Process sections: each region is drawn as its own filled,
+        // outlined hull tinted by that process's heat. Voronoi cells are
+        // convex, so hulls never overlap and the gaps read as seams.
         const sel = card.name;
         if (map) {
-          c.globalCompositeOperation = glow();
           map.slots.forEach((sl, i) => {
-            if (!sl.name) return;
-            const r = regions[i], h = heatOf(sl.cpu), on = sl.name === sel || i === hoverSlot;
-            halo(c, HEAT[heatIdx(sl.cpu)], r.sx, r.sy, (r.r * 2.4 + 0.05) * scale, 0.1 + h * 0.5 + (on ? 0.25 : 0));
+            const r = regions[i], h = sl.name ? heatOf(sl.cpu) : 0;
+            const col = sl.name ? HEAT[heatIdx(sl.cpu)] : PAL.idle, on = sl.name && (sl.name === sel || i === hoverSlot);
+            const pts = hull(r.nodes.map((n) => [n.sx, n.sy]));
+            if (pts.length < 3) return;
+            c.beginPath(); c.moveTo(pts[0][0], pts[0][1]);
+            for (let k = 1; k < pts.length; k++) c.lineTo(pts[k][0], pts[k][1]);
+            c.closePath();
+            c.fillStyle = rgba(col, (sl.name ? 0.07 + h * 0.3 : 0.03) + (on ? 0.12 : 0)); c.fill();
+            c.lineJoin = "round"; c.lineWidth = (on ? 2.2 : 1.2) * U;
+            c.strokeStyle = rgba(on ? PAL.bright : col, on ? 0.85 : sl.name ? 0.28 + h * 0.4 : 0.12); c.stroke();
+            if (sl.name && h > 0.05) {
+              c.globalCompositeOperation = glow();
+              halo(c, col, r.sx, r.sy, (r.r * 1.8 + 0.03) * scale, 0.08 + h * 0.4);
+              c.globalCompositeOperation = "source-over";
+            }
           });
-          c.globalCompositeOperation = "source-over";
         }
 
         // Edges batched by colour: inside a region they take its heat;
@@ -539,7 +564,8 @@
         const groups = new Map();
         for (const e of edges) {
           const same = map && e.a.slot === e.b.slot;
-          const key = same ? colOf(e.a) : e.rim ? PAL.ice : map ? PAL.dim : PAL.tints[e.a.lobe];
+          if (map && !same && !e.rim) continue;   // keep sections visually separate
+          const key = same ? colOf(e.a) : e.rim ? PAL.ice : PAL.tints[e.a.lobe];
           let list = groups.get(key); if (!list) groups.set(key, (list = []));
           list.push(e);
         }
@@ -548,18 +574,8 @@
           for (const e of list) { c.moveTo(e.a.sx, e.a.sy); c.lineTo(e.b.sx, e.b.sy); }
           const rim = col === PAL.ice;
           c.lineWidth = (rim ? 1.45 : 0.95) * U;
-          c.strokeStyle = rgba(col, (rim ? 0.5 : col === PAL.dim ? 0.2 : 0.42) * (target ? 1 - f * 0.4 : 1));
+          c.strokeStyle = rgba(col, (rim ? (map ? 0.22 : 0.5) : 0.42) * (target ? 1 - f * 0.4 : 1));
           c.stroke();
-        }
-        // Selected / hovered region gets a bright outline of its wiring.
-        if (map) {
-          const hi = map.slots.findIndex((sl) => sl.name && sl.name === sel);
-          for (const idx of new Set([hi, hoverSlot])) {
-            if (idx < 0) continue;
-            c.beginPath();
-            for (const e of edges) if (e.a.slot === idx && e.b.slot === idx) { c.moveTo(e.a.sx, e.a.sy); c.lineTo(e.b.sx, e.b.sy); }
-            c.strokeStyle = rgba(PAL.bright, idx === hi ? 0.75 : 0.45); c.lineWidth = 1.6 * U; c.stroke();
-          }
         }
         if (target && f) {
           c.beginPath();
@@ -591,31 +607,15 @@
         }
         c.globalCompositeOperation = "source-over";
 
-        // Labels: the busiest few regions, plus whatever is hovered/open.
-        if (map) {
-          const ranked = map.slots.map((sl, i) => [sl, i]).filter(([sl]) => sl.name).sort((a, b) => b[0].cpu - a[0].cpu);
-          const show = new Set(ranked.slice(0, W / U > 1100 ? 6 : 4).map(([, i]) => i));
-          ranked.forEach(([sl, i]) => { if (sl.name === sel || i === hoverSlot) show.add(i); });
-          c.font = `600 ${Math.round(11.5 * U)}px ${FONT}`; c.textAlign = "center"; c.lineJoin = "round";
-          for (const i of show) {
-            const sl = map.slots[i], r = regions[i];
-            const txt = `${sl.name} ${sl.cpu >= 10 ? sl.cpu.toFixed(0) : sl.cpu.toFixed(1)}%`;
-            c.lineWidth = 3.5 * U; c.strokeStyle = rgba(PAL.bg, 0.85); c.strokeText(txt, r.sx, r.sy - 6 * U);
-            c.fillStyle = rgba(mix(HEAT[heatIdx(sl.cpu)], PAL.bright, 0.35), 0.95); c.fillText(txt, r.sx, r.sy - 6 * U);
-          }
-          c.textAlign = "start";
-        }
       },
       hud() {
         const s = STATS;
         const up = s && s.uptime ? `${Math.floor(s.uptime / 86400)}d ${Math.floor(s.uptime % 86400 / 3600)}h` : "";
-        const busiest = map ? map.slots.filter((sl) => sl.name).sort((a, b) => b.cpu - a.cpu)[0] : null;
         return `${heading("NEURAL")}
-          <div class="amb-sub">${s ? esc(s.host || "") : ""}${map ? ` · ${map.slots.filter((sl) => sl.name).length} processes mapped` : " · mapping processes…"}</div>
+          <div class="amb-sub">${s ? esc(s.host || "") : ""}${map ? ` · ${map.slots.filter((sl) => sl.name).length} sections, one per process` : " · mapping processes…"}</div>
           <div class="amb-sub">${s && s.cpu ? `CPU ${s.cpu.avg.toFixed(0)}%` : ""}${s && s.mem ? ` · MEM ${s.mem.percent.toFixed(0)}%` : ""}${s && s.load ? ` · load ${s.load[0].toFixed(2)}` : ""}${up ? ` · up ${up}` : ""}</div>
-          ${busiest ? `<div class="amb-sub">busiest: <b style="color:${rgba(HEAT[heatIdx(busiest.cpu)], 1)}">${esc(busiest.name)}</b> ${busiest.cpu.toFixed(1)}%</div>` : ""}
           ${heatKey(HEAT)}
-          <div class="amb-hint">Tap a region to inspect · drag to stir</div>`;
+          <div class="amb-hint">Tap a section to see its process · drag to stir</div>`;
       },
     };
   })();
@@ -911,81 +911,83 @@
   })();
 
   // ══════════════════════════════════════════════════════════════
-  // FLOW — curl-noise aurora where every ribbon belongs to a process:
-  // busy processes emit more, faster, redder particles. Drag to swirl.
+  // FLOW — the screen is cut into organic sections, one per busy
+  // process. Each section's ribbons stay inside it and run their own
+  // way; density, speed and colour follow that process's CPU. Tap a
+  // section for its process card, drag to swirl.
   // ══════════════════════════════════════════════════════════════
   const flow = (() => {
-    let particles = [], fluid, field, buckets, scroll = 0, fadeTime = 0, map = null, ems = [], hoverEm = -1;
+    let particles = [], fluid, field, buckets, scroll = 0, fadeTime = 0, map = null, cells = [], hoverCell = -1;
     const LEVELS = 8;  // heat buckets per depth layer
-    // Spawn at a process's emitter, weighted by its CPU (memory adds a
-    // little so big idle daemons still trickle). Before the first
-    // /api/procs answer everything spawns at random, uncoloured.
-    function spawn(p) {
-      p.life = rand(4, 12); p.age = 0; p.layer = Math.random() < 0.23 ? 1 : 0; p.slot = -1;
-      let total = 0;
-      if (map) for (const sl of map.slots) if (sl.name) total += sl.cpu + 1.2 + sl.mem * 0.4;
-      // ~30 % stay ambient (uncoloured, anywhere) so the whole screen flows.
-      if (total > 0 && Math.random() > 0.3) {
-        let r = Math.random() * total, i = 0;
-        for (; i < map.slots.length; i++) { const sl = map.slots[i]; if (sl.name && (r -= sl.cpu + 1.2 + sl.mem * 0.4) <= 0) break; }
-        i = Math.min(i, map.slots.length - 1);
-        const e = ems[i], a = rand(0, TAU), d = Math.sqrt(Math.random()) * e.spread;
-        p.x = e.x + Math.cos(a) * d; p.y = e.y + Math.sin(a) * d; p.slot = i;
-        p.speed = rand(0.7, 1.15) * (1 + heatOf(map.slots[i].cpu) * 0.9);
-      } else { p.x = rand(0, W); p.y = rand(0, H); p.speed = rand(0.7, 1.25); }
+    // Which section a point is in: nearest seed (Voronoi). K ≤ 14.
+    function cellAt(x, y) {
+      let best = 0, bd = Infinity;
+      for (let i = 0; i < cells.length; i++) { const d = (cells[i].x - x) ** 2 + (cells[i].y - y) ** 2; if (d < bd) { bd = d; best = i; } }
+      return best;
     }
-    // Emitter sites by best-candidate sampling: evenly spread, never on
-    // the HUD corner, stable for the session.
+    // Share of the particles a section gets: a floor so idle sections
+    // still shimmer, plus CPU (and a little memory) for the busy ones.
+    const weight = (i) => { const sl = map && map.slots[i]; return sl && sl.name ? 1 + sl.cpu * 0.5 + sl.mem * 0.3 : 0.5; };
+    function spawn(p) {
+      p.life = rand(4, 12); p.age = 0; p.layer = Math.random() < 0.23 ? 1 : 0;
+      if (!cells.length) { p.cell = -1; p.x = rand(0, W); p.y = rand(0, H); p.speed = rand(0.7, 1.25); return; }
+      let total = 0;
+      for (let i = 0; i < cells.length; i++) total += weight(i);
+      let r = Math.random() * total, i = 0;
+      for (; i < cells.length - 1; i++) if ((r -= weight(i)) <= 0) break;
+      // Rejection-sample a point inside the chosen cell.
+      for (let t = 0; t < 40; t++) {
+        const x = rand(0, W), y = rand(0, H);
+        if (cellAt(x, y) === i) { p.x = x; p.y = y; break; }
+        p.x = cells[i].x; p.y = cells[i].y;
+      }
+      p.cell = i;
+      const sl = map && map.slots[i];
+      p.speed = rand(0.7, 1.15) * (sl && sl.name ? 0.8 + heatOf(sl.cpu) * 1.1 : 0.55);
+    }
+    // Seeds by best-candidate sampling, each with its own flow heading,
+    // so neighbouring sections visibly run different ways.
     function place(k) {
-      ems = [];
-      const m = Math.min(W, H);
+      cells = [];
       for (let i = 0; i < k; i++) {
         let best = null, bd = -1;
-        for (let t = 0; t < 30; t++) {
-          const x = rand(0.08, 0.92) * W, y = rand(0.16, 0.86) * H;
-          if (x < W * 0.3 && y < H * 0.32) continue;
-          const d = ems.reduce((a, e) => Math.min(a, (e.x - x) ** 2 + (e.y - y) ** 2), Infinity);
+        for (let t = 0; t < 40; t++) {
+          const x = rand(0.04, 0.96) * W, y = rand(0.04, 0.96) * H;
+          const d = cells.reduce((a, e) => Math.min(a, (e.x - x) ** 2 + (e.y - y) ** 2), Infinity);
           if (d > bd) { bd = d; best = { x, y }; }
         }
-        best.spread = m * 0.07; ems.push(best);
+        best.ang = (i * 2.39996) % TAU; best.cos = Math.cos(best.ang); best.sin = Math.sin(best.ang);
+        best.sign = i % 2 ? -1 : 1;
+        cells.push(best);
       }
     }
     function ensureMap() {
       if (map || !PROCS.groups.length) return;
-      const k = clamp(Math.round(W * H / (DPR * DPR * 95000)), 6, 18);
+      const k = clamp(Math.round(W * H / (DPR * DPR * 120000)), 5, 14);
       place(Math.min(k, PROCS.groups.length));
-      map = new SlotMap(ems.length);
-    }
-    function nearestEm(x, y, rad) {
-      let best = -1, bd = rad * rad;
-      ems.forEach((e, i) => { const d = (e.x - x) ** 2 + (e.y - y) ** 2; if (d < bd && map.slots[i].name) { bd = d; best = i; } });
-      return best;
+      map = new SlotMap(cells.length);
+      for (const p of particles) spawn(p);
     }
     return {
       label: "FLOW", trails: true,
       enter() { procsOn(true); },
       leave() { procsOn(false); },
       init(w, h) {
-        map = null; ems = [];
+        map = null; cells = [];
         const n = clamp(Math.round(w * h / (620 * DPR * DPR)), 1200, 3000);
         particles = Array.from({ length: n }, () => { const p = {}; spawn(p); p.age = rand(0, p.life); return p; });
         fluid = new Fluid(48, clamp(Math.round(48 * h / w), 22, 96));
         field = new Fluid(Math.ceil(w / (22 * U)), Math.ceil(h / (22 * U)));
-        buckets = Array.from({ length: LEVELS * 2 + 2 }, () => []);
+        buckets = Array.from({ length: LEVELS * 2 + 3 }, () => []);
       },
       stir(x, y, vx, vy) {
         fluid.inject(x / W, y / H, vx / W, vy / H, 145 * U / W);
-        hoverEm = map ? nearestEm(x, y, Math.min(W, H) * 0.08) : -1;
+        hoverCell = cells.length ? cellAt(x, y) : -1;
       },
       tap(x, y) {
-        const i = map ? nearestEm(x, y, Math.min(W, H) * 0.12) : -1;
-        if (i >= 0) { openCard(map.slots[i].name); return; }
-        closeCard();
-        // Offset the impulses from the centre so they don't cancel.
-        for (let a = 0; a < TAU; a += TAU / 16) {
-          const dx = Math.cos(a) * U / W, dy = Math.sin(a) * U / H;
-          fluid.inject(x / W + dx * 55, y / H + dy * 55, dx * 850, dy * 850, 92 * U / W);
-        }
+        if (!map) return;
+        const sl = map.slots[cellAt(x, y)];
+        if (sl && sl.name) openCard(sl.name); else closeCard();
       },
       frame(c, dt) {
         ensureMap();
@@ -1006,26 +1008,40 @@
           u[k] = u2[y < ny - 1 ? k + nx : k] - u2[y ? k - nx : k];
           v[k] = u2[x ? k - 1 : k] - u2[x < nx - 1 ? k + 1 : k];
         }
+        const selCell = map ? map.slots.findIndex((sl) => sl.name && sl.name === card.name) : -1;
         for (const b of buckets) b.length = 0;
         for (const p of particles) {
           const x = p.x / W, y = p.y / H;
           const speed = 1150 * U * p.speed;
           field.sample(x, y, tmp2);
-          const dx = tmp2[0] * speed, dy = tmp2[1] * speed;
+          let dx = tmp2[0] * speed, dy = tmp2[1] * speed;
+          const cell = p.cell >= 0 ? cells[p.cell] : null;
+          if (cell) {
+            // Alternate the swirl's handedness per section and add a
+            // steady drift along its heading. Both keep the field
+            // divergence-free (rotating it would create sinks), and
+            // neighbours visibly run different ways.
+            dx = dx * cell.sign + cell.cos * speed * 0.045; dy = dy * cell.sign + cell.sin * speed * 0.045;
+          }
           fluid.sample(x, y, tmp2);
           p.px = p.x; p.py = p.y;
           p.x += (dx + tmp2[0] * W) * dt; p.y += (dy + tmp2[1] * H) * dt;
           p.age += dt;
-          if (p.age > p.life || p.x < -5 || p.y < -5 || p.x > W + 5 || p.y > H + 5) { spawn(p); p.px = p.x; p.py = p.y; continue; }
-          const sl = map && p.slot >= 0 ? map.slots[p.slot] : null;
-          const lvl = sl ? (sl.name ? Math.round(heatOf(sl.cpu) * (LEVELS - 1)) : -1) : 0;
-          buckets[lvl < 0 ? LEVELS * 2 + p.layer : lvl + p.layer * LEVELS].push(p);
+          const out = p.x < -5 || p.y < -5 || p.x > W + 5 || p.y > H + 5;
+          // Leaving your own section ends the trail: that's the seam.
+          if (p.age > p.life || out || (cell && cellAt(p.x, p.y) !== p.cell)) { spawn(p); p.px = p.x; p.py = p.y; continue; }
+          const sl = map && p.cell >= 0 ? map.slots[p.cell] : null;
+          if (p.cell === selCell && selCell >= 0) buckets[LEVELS * 2 + 2].push(p);
+          else if (!sl || !sl.name) buckets[LEVELS * 2 + p.layer].push(p);
+          else buckets[Math.round(heatOf(sl.cpu) * (LEVELS - 1)) + p.layer * LEVELS].push(p);
         }
         c.globalCompositeOperation = glow();
         buckets.forEach((b, i) => {
           if (!b.length) return;
-          const idle = i >= LEVELS * 2, front = idle ? i === LEVELS * 2 + 1 : i >= LEVELS;
-          const col = idle ? PAL.idle : HEAT[Math.round((i % LEVELS) / (LEVELS - 1) * (HEAT_STEPS - 1))];
+          const idle = i === LEVELS * 2 || i === LEVELS * 2 + 1, picked = i === LEVELS * 2 + 2;
+          const front = picked || i === LEVELS * 2 + 1 || (!idle && i >= LEVELS);
+          const ps = picked && map.slots[selCell];
+          const col = picked ? mix(HEAT[heatIdx(ps ? ps.cpu : 0)], PAL.bright, 0.45) : idle ? PAL.idle : HEAT[Math.round((i % LEVELS) / (LEVELS - 1) * (HEAT_STEPS - 1))];
           c.beginPath();
           for (const p of b) { c.moveTo(p.px, p.py); c.lineTo(p.x, p.y); }
           if (front) { c.lineWidth = 8 * U; c.strokeStyle = rgba(col, PAL.light ? 0.04 : 0.095); c.stroke(); }
@@ -1033,27 +1049,11 @@
           c.strokeStyle = rgba(col, (front ? 0.96 : 0.55) * (PAL.light ? 0.68 : 1)); c.stroke();
         });
         c.globalCompositeOperation = "source-over";
-
-        // Emitters: a core per process, labelled for the busiest few.
-        if (map) {
-          const ranked = map.slots.map((sl, i) => [sl, i]).filter(([sl]) => sl.name).sort((a, b) => b[0].cpu - a[0].cpu);
-          const labelled = new Set(ranked.slice(0, W / U > 1100 ? 7 : 4).map(([, i]) => i));
-          c.font = `600 ${Math.round(11 * U)}px ${FONT}`; c.textAlign = "center"; c.lineJoin = "round";
-          for (const [sl, i] of ranked) {
-            const e = ems[i], col = HEAT[heatIdx(sl.cpu)], on = sl.name === card.name || i === hoverEm;
-            dot(c, e.x, e.y, (2.2 + heatOf(sl.cpu) * 2.5) * U, mix(col, PAL.bright, 0.4), 0.9);
-            if (on) { c.strokeStyle = rgba(PAL.bright, 0.8); c.lineWidth = 1.4 * U; c.beginPath(); c.arc(e.x, e.y, 14 * U, 0, TAU); c.stroke(); }
-            if (!labelled.has(i) && !on) continue;
-            const txt = `${sl.name} ${sl.cpu >= 10 ? sl.cpu.toFixed(0) : sl.cpu.toFixed(1)}%`;
-            c.lineWidth = 3.5 * U; c.strokeStyle = rgba(PAL.bg, 0.9); c.strokeText(txt, e.x, e.y - 10 * U);
-            c.fillStyle = rgba(mix(col, PAL.bright, 0.35), 0.95); c.fillText(txt, e.x, e.y - 10 * U);
-          }
-          c.textAlign = "start";
-        }
+        if (hoverCell >= 0 && Math.random() < 0.004) hoverCell = -1;
       },
-      hud: () => `${heading("FLOW")}<div class="amb-sub">${map ? `${map.slots.filter((sl) => sl.name).length} process streams · flow share = CPU` : "waiting for processes…"}</div>
+      hud: () => `${heading("FLOW")}<div class="amb-sub">${map ? `${map.slots.filter((sl) => sl.name).length} sections, one per process · density + colour = CPU` : "waiting for processes…"}</div>
         ${heatKey(HEAT)}
-        <div class="amb-hint">Tap a stream to inspect · drag to swirl</div>`,
+        <div class="amb-hint">Tap a section to see its process · drag to swirl</div>`,
     };
   })();
 
