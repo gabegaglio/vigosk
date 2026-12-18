@@ -9,7 +9,9 @@
 //   stir(x, y, vx, vy, down)  pointer moved (canvas px, px/s); `down`
 //                         is false for mouse hover, true while dragging
 //   tap(x, y)             short tap / click
-//   pinch(r, x, y) / wheel(r, x, y)  optional zoom by ratio r
+//   pinch(r, x, y, twist, dx, dy) / wheel(r, x, y)  optional zoom by
+//                         ratio r about (x, y); pinch also gets the
+//                         two-finger twist (rad) and midpoint movement
 //   reset()               optional, for a RESET VIEW button in the HUD
 //   hud()                 HTML for the overlay (called ~1 Hz; esc() any
 //                         server strings)
@@ -28,6 +30,15 @@
   const canvas = document.getElementById("ambient-canvas");
   if (!root || !canvas) return;
   const ctx = canvas.getContext("2d", { alpha: false });
+  // Transparent layer for markers that move over a trails scene (FLOW's
+  // nodes) — cleared every frame it's used, so labels never smear.
+  const overEl = document.createElement("canvas");
+  overEl.className = "amb-over";
+  canvas.after(overEl);
+  const octx = overEl.getContext("2d");
+  let overDirty = false;
+  function overlay() { octx.clearRect(0, 0, W, H); overDirty = true; return octx; }
+  function clearOverlay() { if (overDirty) { octx.clearRect(0, 0, W, H); overDirty = false; } }
   const hudEl = document.getElementById("ambient-hud");
   const dockEl = document.getElementById("ambient-dock");
   const html = document.documentElement;
@@ -999,6 +1010,67 @@
   // ══════════════════════════════════════════════════════════════
   const flow = (() => {
     let particles = [], fluid, field, buckets, scroll = 0, fadeTime = 0, map = null, cells = [], hoverCell = -1, reveal = 0;
+    // Where each process's colour actually is: particles drift freely, so
+    // a few times a second they're binned per section on a coarse grid.
+    // Nodes chase each section's densest spot and taps read the bins, so
+    // both match what's on screen rather than where particles were born.
+    let dens = null, DGX = 0, DGY = 0, densTick = 0;
+    function updateDensity() {
+      DGX = 40; DGY = Math.max(8, Math.round(40 * H / W));
+      const n = DGX * DGY, need = cells.length * n;
+      if (!dens || dens.length !== need) dens = new Float32Array(need);
+      dens.fill(0);
+      for (const p of particles) {
+        if (p.cell < 0) continue;
+        const gx = clamp((p.x / W * DGX) | 0, 0, DGX - 1), gy = clamp((p.y / H * DGY) | 0, 0, DGY - 1);
+        dens[p.cell * n + gy * DGX + gx]++;
+      }
+      const bw = W / DGX, bh = H / DGY, r2 = (Math.min(W, H) * 0.25) ** 2;
+      for (let i = 0; i < cells.length; i++) {
+        const e = cells[i], base = i * n;
+        let best = -1, bs = 0;
+        for (let gy = 0; gy < DGY; gy++) for (let gx = 0; gx < DGX; gx++) {
+          let v = 0;
+          for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+            const x = gx + dx, y = gy + dy;
+            if (x >= 0 && y >= 0 && x < DGX && y < DGY) v += dens[base + y * DGX + x];
+          }
+          if (!v) continue;
+          // A little stickiness so a node doesn't flip between two
+          // similar clusters of the same process.
+          const cx = (gx + 0.5) * bw, cy = (gy + 0.5) * bh;
+          const score = v * (1 + 0.6 * Math.exp(-((cx - e.nx) ** 2 + (cy - e.ny) ** 2) / r2));
+          if (score > bs) { bs = score; best = gy * DGX + gx; }
+        }
+        if (best < 0) continue;
+        // Weighted centre of the 3×3 block around the peak.
+        const bx = best % DGX, by = (best / DGX) | 0;
+        let sx = 0, sy = 0, sw = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const x = bx + dx, y = by + dy;
+          if (x < 0 || y < 0 || x >= DGX || y >= DGY) continue;
+          const w = dens[base + y * DGX + x];
+          sx += (x + 0.5) * bw * w; sy += (y + 0.5) * bh * w; sw += w;
+        }
+        if (sw >= 4) { e.tx = sx / sw; e.ty = sy / sw; }
+      }
+    }
+    // The section whose particles dominate around (x, y); falls back to
+    // the birth map where the screen is empty.
+    function sectionAt(x, y) {
+      if (!dens || !DGX) return cellAt(x, y);
+      const n = DGX * DGY, gx = clamp((x / W * DGX) | 0, 0, DGX - 1), gy = clamp((y / H * DGY) | 0, 0, DGY - 1);
+      let best = -1, bv = 1;
+      for (let i = 0; i < cells.length; i++) {
+        let v = 0;
+        for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+          const xx = gx + dx, yy = gy + dy;
+          if (xx >= 0 && yy >= 0 && xx < DGX && yy < DGY) v += dens[i * n + yy * DGX + xx];
+        }
+        if (v > bv) { bv = v; best = i; }
+      }
+      return best < 0 ? cellAt(x, y) : best;
+    }
     const LEVELS = 8;  // heat buckets per depth layer
     // Section map: per grid point, the owning section. Points are
     // compared with the seeds in a noise-warped space so sections are
@@ -1018,7 +1090,7 @@
         gid[k] = best; sx[best] += x; sy[best] += y; sn[best]++;
       }
       // Node = the section's centre of mass (the warp moves it off the seed).
-      cells.forEach((c, i) => { c.nx = sn[i] ? sx[i] / sn[i] : c.x; c.ny = sn[i] ? sy[i] / sn[i] : c.y; });
+      cells.forEach((c, i) => { c.nx = c.tx = sn[i] ? sx[i] / sn[i] : c.x; c.ny = c.ty = sn[i] ? sy[i] / sn[i] : c.y; });
     }
     const cellAt = (x, y) => gid[clamp(Math.round(y / G), 0, gh - 1) * gw + clamp(Math.round(x / G), 0, gw - 1)];
     // Weights, spawn speeds and colour buckets are shared by every
@@ -1082,11 +1154,11 @@
       },
       stir(x, y, vx, vy) {
         fluid.inject(x / W, y / H, vx / W, vy / H, 145 * U / W);
-        hoverCell = cells.length ? cellAt(x, y) : -1;
+        hoverCell = cells.length ? sectionAt(x, y) : -1;
       },
       tap(x, y) {
         if (!map) return;
-        const sl = map.slots[cellAt(x, y)];
+        const sl = map.slots[sectionAt(x, y)];
         if (sl && sl.name) openCard(sl.name); else closeCard();
       },
       frame(c, dt) {
@@ -1139,10 +1211,17 @@
         });
         c.globalCompositeOperation = "source-over";
 
+        // Track the live heat regions (every few frames) and glide nodes there.
+        if (map && ++densTick % 6 === 0) updateDensity();
+        if (map) {
+          const kn = 1 - Math.exp(-dt * 1.8);
+          for (const e of cells) { e.nx = lerp(e.nx, e.tx, kn); e.ny = lerp(e.ny, e.ty, kn); }
+        }
         // Section nodes + names, only while you press (eases in/out).
-        // Drawn on a trails canvas, so they fade with the wash on release.
+        // Drawn on the overlay so they glide over the trails cleanly.
         reveal = lerp(reveal, press.on || root.classList.contains("amb-awake") ? 1 : 0, 1 - Math.exp(-dt * (press.on ? 8 : 3)));
         if (map && reveal > 0.02) {
+          const c = overlay();
           c.font = `600 ${Math.round(11.5 * U)}px ${FONT}`; c.textAlign = "center"; c.lineJoin = "round";
           for (let i = 0; i < cells.length; i++) {
             const sl = map.slots[i], e = cells[i];
@@ -1157,7 +1236,7 @@
             c.fillStyle = rgba(mix(col, PAL.bright, 0.35), 0.95); c.fillText(txt, e.nx, e.ny - 16 * U);
           }
           c.globalAlpha = 1; c.textAlign = "start";
-        }
+        } else clearOverlay();
         if (hoverCell >= 0 && !press.on && Math.random() < 0.01) hoverCell = -1;
       },
       hud: () => `${heading("FLOW")}<div class="amb-sub">${map ? `${map.slots.filter((sl) => sl.name).length} sections, one per process · density + colour = CPU` : "waiting for processes…"}</div>
@@ -1626,7 +1705,16 @@
     const N = 5, CAP = N * N * N;
     const pts = new Map(), groupCell = new Map();
     let ts = 0, rot = 0, yaw = 0.7, pitch = 0.32, vyaw = 0.06, vpitch = 0;
-    let zoom = 1, zoomT = 1, focus = null, fx = 0, fy = 0, fz = 0, hover = null, F = 1;
+    // Map-style camera: fixed perspective, then a screen-space zoom + pan,
+    // so "zoom toward this point" is exact and dragging grabs the structure.
+    let zoom = 1, zoomT = 1, panX = 0, panY = 0, panXT = 0, panYT = 0, hover = null, F = 1;
+    let dragAt = -1, dragX = 0, dragY = 0;
+    const groupsVis = new Map();   // name → {x, y, n, cpu} of visible points (heat clouds)
+    function zoomAt(r, x, y) {
+      const z = clamp(zoomT * r, 0.6, 16); r = z / zoomT;
+      panXT = (x - W / 2) - (x - W / 2 - panXT) * r; panYT = (y - H / 2) - (y - H / 2 - panYT) * r;
+      zoomT = z;
+    }
     const vp = V.map(() => [0, 0, 0, 0]);
 
     // Sticky placement: a process keeps its lattice point for life;
@@ -1669,22 +1757,14 @@
       let x = p[0] * ca - p[3] * sa, w = p[0] * sa + p[3] * ca;
       let z = p[2] * cb - w * sb; w = p[2] * sb + w * cb;
       const k = 1.9 / (2.9 - w);
-      x *= k; let y = p[1] * k; z *= k;
-      x -= fx; y -= fy; z -= fz;
+      x *= k; const y = p[1] * k; z *= k;
       const x1 = x * cy + z * sy, z1 = -x * sy + z * cy;
       const y2 = y * cp - z1 * sp, z2 = y * sp + z1 * cp;
       const d = distance + z2;
       o[3] = w;
       if (d < 0.08) { o[2] = -1; return o; }
-      o[0] = W / 2 + x1 / d * F; o[1] = H / 2 + y2 / d * F; o[2] = d;
+      o[0] = W / 2 + panX + x1 / d * F * zoom; o[1] = H / 2 + panY + y2 / d * F * zoom; o[2] = d;
       return o;
-    }
-    // 3D (post-4D) position of a point, for following a dive target.
-    function world(p) {
-      const x = p[0] * ca - p[3] * sa; let w = p[0] * sa + p[3] * ca;
-      const z = p[2] * cb - w * sb; w = p[2] * sb + w * cb;
-      const k = 1.9 / (2.9 - w);
-      tmp[0] = x * k; tmp[1] = p[1] * k; tmp[2] = z * k;
     }
     function pick(x, y, rad) {
       let best = null, bd = rad * rad;
@@ -1718,34 +1798,43 @@
         bands = new Int8Array(Math.ceil((h + 80) / (13 * U)) + 3);
         for (const pt of pts.values()) pt.label = null;
       },
-      reset() { zoomT = 1; focus = null; },
+      reset() { zoomT = 1; panXT = panYT = 0; },
+      // One finger grabs and moves the structure; with a mouse, hovering
+      // highlights a point. Pinch / wheel zoom toward the fingers / cursor
+      // and a two-finger twist turns it.
       stir(x, y, vx, vy, down) {
-        if (down) { vyaw = vx / W * 3; vpitch = vy / H * 2; }
-        else hover = pick(x, y, 18 * U);
+        if (!down) { hover = pick(x, y, 18 * U); return; }
+        if (dragAt !== press.at) { dragAt = press.at; dragX = x; dragY = y; return; }
+        panX += x - dragX; panY += y - dragY; panXT = panX; panYT = panY;
+        dragX = x; dragY = y;
       },
-      pinch(r) { zoomT = clamp(zoomT * r, 0.6, 16); },
-      wheel(r) { zoomT = clamp(zoomT * r, 0.6, 16); },
+      pinch(r, x, y, twist = 0, mx = 0, my = 0) {
+        zoomAt(r, x, y); zoom = zoomT; panX = panXT += mx; panY = panYT += my;
+        yaw += twist;
+      },
+      wheel(r, x, y) { zoomAt(r, x, y); },
       tap(x, y) {
         const hit = pick(x, y, Math.max(16 * U, 6 * U * zoom));
-        if (hit) { openCard(hit.name); focus = hit; zoomT = Math.max(zoomT, 3.5); return; }
+        if (hit) {
+          // Zoom in on the point and bring it to the middle.
+          openCard(hit.name);
+          zoomAt(Math.max(1, 3.5 / zoomT), hit.sx, hit.sy);
+          panXT += W / 2 - hit.sx; panYT += H / 2 - hit.sy;
+          return;
+        }
         closeCard();
-        const near = pick(x, y, Math.min(W, H) * 0.25);
-        if (near) { focus = near; zoomT = clamp(zoomT * 1.9, 1, 16); }
-        else { focus = null; zoomT = 1; }
+        if (pick(x, y, Math.min(W, H) * 0.25)) zoomAt(1.9, x, y);
       },
       frame(c, dt) {
         sync();
-        zoom = lerp(zoom, zoomT, 1 - Math.exp(-dt * 3));
-        rot += dt * 0.16 / zoom ** 1.3;          // holds still-ish when you're inside
+        const ke = 1 - Math.exp(-dt * 4);
+        zoom = lerp(zoom, zoomT, ke); panX = lerp(panX, panXT, ke); panY = lerp(panY, panYT, ke);
+        rot += dt * 0.16 / zoom ** 1.3;          // holds still-ish when you're close in
         yaw += vyaw * dt; pitch = clamp(pitch + vpitch * dt, -1.2, 1.2);
         vyaw = lerp(vyaw, 0.05 / zoom, 1 - Math.exp(-dt * 1.5)); vpitch *= Math.exp(-dt * 3);
         ca = Math.cos(rot); sa = Math.sin(rot); cb = Math.cos(rot * 0.62); sb = Math.sin(rot * 0.62);
         cy = Math.cos(yaw); sy = Math.sin(yaw); cp = Math.cos(pitch); sp = Math.sin(pitch);
-        distance = 4.4 / zoom;
-        if (focus && !pts.has(focus.pid)) focus = null;
-        if (focus) world(focus.p4);
-        const kf = 1 - Math.exp(-dt * 3);
-        fx = lerp(fx, focus ? tmp[0] : 0, kf); fy = lerp(fy, focus ? tmp[1] : 0, kf); fz = lerp(fz, focus ? tmp[2] : 0, kf);
+        distance = 4.4;
 
         clear(c);
         halo(c, PAL.deep, W / 2, H / 2, Math.min(W, H) * 0.7, 0.12);
@@ -1760,7 +1849,8 @@
         }
         for (const a of vp) if (a[2] > 0) dot(c, a[0], a[1], 2.4 * U, PAL.ice, 0.8);
 
-        // Processes. Colour = cell (process family), size + warm glow = CPU.
+        // Processes, coloured by CPU heat. Busy groups also get a soft
+        // heat cloud over their cluster, so hot areas read like a heatmap.
         labels.length = 0;
         const ease = 1 - Math.exp(-dt * 2.5);
         c.globalCompositeOperation = glow();
@@ -1770,15 +1860,24 @@
           pt.vis = tmp[2] > 0 && tmp[0] > -40 && tmp[0] < W + 40 && tmp[1] > -40 && tmp[1] < H + 40;
           if (!pt.vis) continue;
           pt.sx = tmp[0]; pt.sy = tmp[1]; pt.z = tmp[2];
-          const h = heatOf(pt.cpu), hot = HEAT[Math.round(h * (HEAT_STEPS - 1))], col = PAL.cells[pt.cell];
-          const r = clamp((0.016 + h * 0.022) * F / tmp[2], 0.9 * U, (7 + h * 7) * U);
+          const h = heatOf(pt.cpu), col = HEAT[Math.round(h * (HEAT_STEPS - 1))];
+          const r = clamp((0.016 + h * 0.022) * F * zoom / tmp[2], 0.9 * U, (7 + h * 7) * U);
           const fog = clamp(1.6 - tmp[2] / (distance + 1.5), 0.25, 1);
-          if (h > 0.15) halo(c, hot, pt.sx, pt.sy, r * 6, (0.25 + h * 0.65) * fog);
-          else if (pt === hover || (card.name && pt.name === card.name)) halo(c, col, pt.sx, pt.sy, r * 6, 0.5 * fog);
+          if (h > 0.15 || pt === hover || (card.name && pt.name === card.name)) halo(c, col, pt.sx, pt.sy, r * 6, (0.2 + h * 0.6) * fog);
           dot(c, pt.sx, pt.sy, r, col, 0.9 * fog);
-          if (h > 0.35) dot(c, pt.sx, pt.sy, r * 0.55, hot, fog);
+          let g = groupsVis.get(pt.name);
+          if (!g) groupsVis.set(pt.name, (g = { x: 0, y: 0, n: 0, cpu: 0 }));
+          g.x += pt.sx; g.y += pt.sy; g.n++; g.cpu += pt.cpu;
           pt.r = r;
           if (zoom > 1.7 && r > 2.6 * U) labels.push(pt);
+        }
+        for (const [name, g] of groupsVis) {
+          if (!g.n) { groupsVis.delete(name); continue; }
+          if (g.cpu >= 1) {
+            const h = heatOf(g.cpu);
+            halo(c, HEAT[heatIdx(g.cpu)], g.x / g.n, g.y / g.n, (55 + Math.sqrt(g.n) * 20) * U * Math.sqrt(zoom), 0.16 + h * 0.6);
+          }
+          g.x = g.y = g.n = g.cpu = 0;
         }
         c.globalCompositeOperation = "source-over";
         if (hover && hover.vis) { c.strokeStyle = rgba(PAL.bright, 0.8); c.lineWidth = 1.2 * U; c.beginPath(); c.arc(hover.sx, hover.sy, hover.r + 5 * U, 0, TAU); c.stroke(); }
@@ -1805,26 +1904,17 @@
             const b = boxes[count];
             b.x = x; b.end = x + pt.width; b.y = y; b.next = bands[band]; bands[band] = count++;
             c.strokeText(pt.label, x, y);
-            c.fillStyle = rgba(mix(PAL.cells[pt.cell], PAL.bright, 0.35), alpha); c.fillText(pt.label, x, y);
+            c.fillStyle = rgba(mix(HEAT[heatIdx(pt.cpu)], PAL.bright, 0.4), alpha); c.fillText(pt.label, x, y);
           }
         }
       },
       hud() {
         let busy = 0;
         for (const pt of pts.values()) if (pt.cpu >= 1) busy++;
-        // Legend: each cell's colour and the process families it holds.
-        const fam = CELLS.map(() => new Map());
-        for (const pt of pts.values()) fam[pt.cell].set(pt.name, (fam[pt.cell].get(pt.name) || 0) + 1 + pt.cpu);
-        const keys = fam.map((m, i) => {
-          if (!m.size) return "";
-          const top = [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 2).map(([n]) => esc(n)).join(" · ");
-          return `<span class="amb-cellkey"><i style="background:${rgba(PAL.cells[i], 1)}"></i>${top}</span>`;
-        }).join("");
         return `${heading("TESSERACT")}<div class="amb-sub">${pts.size} processes in 8 cells · ${busy} using CPU · zoom ${zoom.toFixed(1)}×</div>
-          <div class="amb-cells">${keys}</div>
-          <div class="amb-sub">colour = cell · size + glow = CPU</div>
-          ${zoomT > 1.05 || focus ? `<button class="amb-badge amb-reset" data-amb-action="scene-reset">RESET VIEW</button>` : ""}
-          <div class="amb-hint">Drag to orbit · pinch / scroll to zoom · tap to dive · tap a point to inspect</div>`;
+          ${heatKey(HEAT)}
+          ${zoomT > 1.05 || Math.abs(panXT) + Math.abs(panYT) > 4 ? `<button class="amb-badge amb-reset" data-amb-action="scene-reset">RESET VIEW</button>` : ""}
+          <div class="amb-hint">Drag to move · pinch / scroll to zoom where you point · twist to turn · tap a point to inspect</div>`;
       },
     };
   })();
@@ -1859,6 +1949,7 @@
     W = Math.max(1, Math.round(r.width * DPR)); H = Math.max(1, Math.round(r.height * DPR));
     U = Math.max(0.7 * DPR, Math.min(W, H) / 950);
     canvas.width = W; canvas.height = H;
+    overEl.width = W; overEl.height = H; overDirty = false;
     clear(ctx);
     for (const s of Object.values(SCENES)) s._sized = false;
     scene.init(W, H); scene._sized = true;
@@ -1884,7 +1975,7 @@
     if (!ORDER.includes(id)) return;
     if (active) { crossfade(); sceneCall("leave"); }
     sceneId = id; scene = SCENES[id];
-    closeCard();
+    closeCard(); clearOverlay();
     try { localStorage.setItem("kiosk.ambient.scene", id); } catch (e) {}
     if (active) {
       if (!scene._sized) { scene.init(W, H); scene._sized = true; }
@@ -1920,7 +2011,7 @@
       readPalette(); resize(); sceneCall("enter"); lastSwitch = last = performance.now();
       raf = requestAnimationFrame(loop); renderDock(); showTip();
     } else {
-      cancelAnimationFrame(raf); raf = 0; sceneCall("leave");
+      cancelAnimationFrame(raf); raf = 0; sceneCall("leave"); clearOverlay();
       clearTimeout(dockTimer); clearTimeout(rzT); clearTimeout(holdTimer); clearTimeout(tipTimer);
       root.classList.remove("amb-awake", "amb-tipping");
       configRequest?.abort(); configRequest = null;
@@ -2029,7 +2120,11 @@
     stop(e);
     touches.set(e.pointerId, { x: e.clientX * DPR, y: e.clientY * DPR });
     press.on = true; press.at = performance.now();
-    if (touches.size === 2) { ptr.pinch = spread(); ptr.down = false; clearTimeout(holdTimer); return; }
+    if (touches.size === 2) {
+      const [a, b] = [...touches.values()];
+      ptr.pinch = spread(); ptr.ang = Math.atan2(b.y - a.y, b.x - a.x); ptr.mx = (a.x + b.x) / 2; ptr.my = (a.y + b.y) / 2;
+      ptr.down = false; clearTimeout(holdTimer); return;
+    }
     ptr.down = true; ptr.x = ptr.sx = e.clientX * DPR; ptr.y = ptr.sy = e.clientY * DPR; ptr.t = ptr.st = performance.now();
     try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
     swallow = dockOpen();
@@ -2045,9 +2140,12 @@
     const now = performance.now(), x = e.clientX * DPR, y = e.clientY * DPR;
     if (touches.has(e.pointerId)) touches.set(e.pointerId, { x, y });
     if (touches.size === 2 && ptr.pinch) {
+      // pinch(ratio, midX, midY, twist radians, midpoint dx, dy)
       const d = spread(), [a, b] = [...touches.values()];
-      sceneCall("pinch", d / ptr.pinch, (a.x + b.x) / 2, (a.y + b.y) / 2);
-      ptr.pinch = d; return;
+      const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, ang = Math.atan2(b.y - a.y, b.x - a.x);
+      let tw = ang - ptr.ang; if (tw > Math.PI) tw -= TAU; else if (tw < -Math.PI) tw += TAU;
+      sceneCall("pinch", d / ptr.pinch, mx, my, tw, mx - ptr.mx, my - ptr.my);
+      ptr.pinch = d; ptr.ang = ang; ptr.mx = mx; ptr.my = my; return;
     }
     const dt = Math.max(8, now - ptr.t) / 1000;
     if ((ptr.down || e.pointerType === "mouse") && ptr.t) sceneCall("stir", x, y, (x - ptr.x) / dt, (y - ptr.y) / dt, ptr.down);
