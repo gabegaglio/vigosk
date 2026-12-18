@@ -1533,7 +1533,7 @@
       hud() {
         const list = hosts(), down = list.filter((h) => h.up === false).length;
         return `${heading("SONAR")}<div class="amb-sub">${list.length ? `${list.length} contacts · ${down} down` : "No watched hosts"}</div>
-          <div class="amb-sub">${list.length ? "Range · Ping latency" : "Settings → Containers"}</div>
+          <div class="amb-sub">${list.length ? "range = ping latency" : "Settings → Containers"}</div>
           <div class="amb-hint">Drag around the scope to spin it</div>`;
       },
     };
@@ -2103,6 +2103,11 @@
   }
   const step = (d, opts) => setScene(ORDER[(ORDER.indexOf(sceneId) + d + ORDER.length) % ORDER.length], opts);
 
+  // HUD detail lines read top-to-bottom: every " · "-separated item of an
+  // .amb-sub line gets its own line (applies to every scene's hud()).
+  const stackSubs = (h) => h.replace(/<div class="amb-sub">([\s\S]*?)<\/div>/g, (m, inner) =>
+    inner.split(/\s+·\s+/).map((t) => t.trim()).filter(Boolean).map((t) => `<div class="amb-sub">${t}</div>`).join(""));
+
   function loop(now) {
     raf = requestAnimationFrame(loop);
     const dt = clamp((now - last) / 1000, 0.001, 0.05);
@@ -2111,7 +2116,7 @@
     ctx.save(); scene.frame(ctx, dt, now / 1000); ctx.restore();
     if (!hudAt || now - hudAt > 1000) {
       hudAt = now;
-      const content = scene.hud();
+      const content = stackSubs(scene.hud());
       if (content !== lastHud) { hudEl.innerHTML = content; lastHud = content; }
       renderCard();
     }

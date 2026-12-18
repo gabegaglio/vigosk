@@ -75,9 +75,10 @@
 
 .amb-count { position: fixed; top: var(--amb-y); right: var(--amb-x); text-align: right; }
 .amb-count b { color: var(--fg-bright); font-size: 2.25em; line-height: 1.3; }
+/* One attack type per line, like the other HUD detail lines. */
 .amb-legend {
-  position: absolute; left: 0; width: calc(100vw - 2 * var(--amb-x));
-  display: flex; flex-wrap: wrap; gap: 0.3em 1.4em; font-size: 0.94em;
+  position: relative;
+  display: flex; flex-direction: column; gap: 0.12em; font-size: 0.94em;
 }
 .amb-kind { display: inline-flex; align-items: center; gap: 0.5em; }
 .amb-kind i { width: 0.6em; height: 0.6em; border-radius: 50%; }
@@ -132,7 +133,7 @@
   .amb-chip { padding: 0.6em 0.7em; }
   .amb-title { font-size: 1.7em; }
   .amb-badge { font-size: 0.5em; }
-  .amb-legend { gap: 0.25em 0.9em; }
+  .amb-legend { gap: 0.05em; }
   .amb-ticker, .amb-top { font-size: 1em; }
   .amb-foot { text-align: left; }
 }
