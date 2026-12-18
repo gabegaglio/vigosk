@@ -2151,7 +2151,10 @@
   function renderDock() {
     if (!dockEl) return;
     root.dataset.scene = sceneId;
-    dockEl.innerHTML = ORDER.map((id) => `<button class="amb-chip${id === sceneId ? " on" : ""}" data-scene="${id}">${SCENES[id].label}</button>`).join("");
+    // Settings ride along at the end of the dock (the header is hidden in
+    // this layout), so they appear with it on press-and-hold.
+    dockEl.innerHTML = ORDER.map((id) => `<button class="amb-chip${id === sceneId ? " on" : ""}" data-scene="${id}">${SCENES[id].label}</button>`).join("")
+      + `<button class="amb-chip amb-set" data-amb-action="settings" title="Settings" aria-label="Settings">⚙</button>`;
   }
   const dockOpen = () => root.classList.contains("amb-awake");
   function showDock(ms = 6000) {
@@ -2214,16 +2217,8 @@
     finally { if (!signal.aborted) configRequest = null; }
   }
 
-  // Settings live in a large top-right button (the header is hidden in
-  // this layout). Like the dock it only appears on press-and-hold, so
-  // nothing sits on top of the art the rest of the time.
-  const gearEl = document.createElement("button");
-  gearEl.className = "amb-gear"; gearEl.dataset.ambAction = "settings";
-  gearEl.setAttribute("aria-label", "Settings"); gearEl.title = "Settings"; gearEl.textContent = "⚙";
-  root.appendChild(gearEl);
-
   const stop = (e) => e.stopPropagation();
-  for (const el of [dockEl, hudEl, cardEl, gearEl]) {
+  for (const el of [dockEl, hudEl, cardEl]) {
     if (!el) continue;
     el.addEventListener("pointerdown", stop); el.addEventListener("pointerup", stop);
     el.addEventListener("click", (e) => {
