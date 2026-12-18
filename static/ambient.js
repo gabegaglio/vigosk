@@ -96,6 +96,17 @@
     HEAT = ramp(PAL.accent);
     PAL.idle = mix(PAL.dim, PAL.bg, 0.35);
     HEAT_WHITE = ramp(PAL.light ? PAL.fg : PAL.bright);
+    // Eight categorical hues for TESSERACT's cells, spun from the theme
+    // accent so every theme gets its own family; deeper on paper themes.
+    const [r, g, b] = PAL.accent.map((v) => v / 255), mx = Math.max(r, g, b), mn = Math.min(r, g, b);
+    let hue = 0;
+    if (mx !== mn) hue = mx === r ? ((g - b) / (mx - mn)) % 6 : mx === g ? (b - r) / (mx - mn) + 2 : (r - g) / (mx - mn) + 4;
+    PAL.cells = Array.from({ length: 8 }, (_, i) => hsl(((hue * 60 + i * 45) % 360 + 360) % 360, 0.72, PAL.light ? 0.4 : 0.64));
+  }
+  function hsl(h, s, l) {
+    const k = (n) => (n + h / 30) % 12, a = s * Math.min(l, 1 - l);
+    const f = (n) => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1));
+    return [f(0) * 255, f(8) * 255, f(4) * 255].map(Math.round);
   }
   // cpu is psutil-style: 100 = one full core.
   const heatOf = (cpu) => clamp(cpu / 100, 0, 1) ** 0.75;
@@ -355,6 +366,9 @@
   // U scales line weights and halos with the short side.
   let W = 0, H = 0, DPR = 1, U = 1;
   const tmp2 = [0, 0];
+  // Finger/mouse currently down on the canvas (scenes reveal extra
+  // detail while you press); `at` = last change, for fades.
+  const press = { on: false, at: 0 };
 
   // ══════════════════════════════════════════════════════════════
   // NEURAL — a brain made of graph nodes. Synapses fire along the
@@ -822,6 +836,9 @@
         while (recent.length && (recent[0].t < cut || recent.length > 1500)) recent.shift();
         if (queue.length > 900) queue.splice(0, queue.length - 900);
         seq = d.seq || seq;
+        // The server's collector starts when this scene opens; until its
+        // first batch lands, check back quickly instead of every 10 s.
+        if (!seq) setTimeout(() => { if (pollTimer) poll(); }, 1500);
       } catch (e) { if (!signal.aborted && mode !== "live") mode = "offline"; }
       finally { if (!signal.aborted) request = null; }
     }
@@ -973,40 +990,37 @@
   })();
 
   // ══════════════════════════════════════════════════════════════
-  // FLOW — the screen is cut into organic sections, one per busy
-  // process. Each section's ribbons stay inside it and run their own
-  // way; density, speed and colour follow that process's CPU. Tap a
-  // section for its process card, drag to swirl.
+  // FLOW — a free curl-noise aurora where every ribbon belongs to a
+  // process. The screen is split into organic sections, one per busy
+  // process; its particles are born inside its section and then flow
+  // freely, so sections read as colour regions that blend at the edges.
+  // Density, speed and colour follow CPU. Press to reveal each
+  // section's node and name; tap a section for its process card.
   // ══════════════════════════════════════════════════════════════
   const flow = (() => {
-    let particles = [], fluid, field, buckets, scroll = 0, fadeTime = 0, map = null, cells = [], hoverCell = -1;
+    let particles = [], fluid, field, buckets, scroll = 0, fadeTime = 0, map = null, cells = [], hoverCell = -1, reveal = 0;
     const LEVELS = 8;  // heat buckets per depth layer
-    // Section map: a grid storing, per point, the owning section and
-    // how far it is from a border. Points are compared with the seeds in
-    // a noise-warped space, so borders curve organically, and particles
-    // fade as they near one — soft seams instead of hard straight cuts.
-    // Built once per placement; lookups are a single array read.
-    let G = 6, gw = 0, gh = 0, gid, gedge, totalWeight;
-    const FADE = [0.12, 0.38, 0.7, 1];
+    // Section map: per grid point, the owning section. Points are
+    // compared with the seeds in a noise-warped space so sections are
+    // organic blobs; built once per placement, looked up in O(1).
+    let G = 6, gw = 0, gh = 0, gid, totalWeight;
     function buildMap() {
-      const m = Math.min(W, H), s = 1.7 / m, A = 0.13 * m, band = 0.075 * m;
+      const m = Math.min(W, H), s = 1.7 / m, A = 0.13 * m;
       G = Math.max(5, Math.round(m / 170));
       gw = Math.ceil(W / G) + 1; gh = Math.ceil(H / G) + 1;
-      gid = new Int8Array(gw * gh); gedge = new Uint8Array(gw * gh);
+      gid = new Int8Array(gw * gh);
+      const sx = new Float64Array(cells.length), sy = new Float64Array(cells.length), sn = new Uint32Array(cells.length);
       for (let gy = 0, k = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++, k++) {
         const x = gx * G, y = gy * G;
         const wx = x + A * noise3(x * s, y * s, 11.3), wy = y + A * noise3(x * s + 31.7, y * s, 17.9);
-        let b1 = 0, d1 = Infinity, d2 = Infinity;
-        for (let i = 0; i < cells.length; i++) {
-          const d = (cells[i].x - wx) ** 2 + (cells[i].y - wy) ** 2;
-          if (d < d1) { d2 = d1; d1 = d; b1 = i; } else if (d < d2) d2 = d;
-        }
-        gid[k] = b1;
-        gedge[k] = cells.length > 1 ? Math.min(255, ((Math.sqrt(d2) - Math.sqrt(d1)) / band) * 255) : 255;
+        let best = 0, bd = Infinity;
+        for (let i = 0; i < cells.length; i++) { const d = (cells[i].x - wx) ** 2 + (cells[i].y - wy) ** 2; if (d < bd) { bd = d; best = i; } }
+        gid[k] = best; sx[best] += x; sy[best] += y; sn[best]++;
       }
+      // Node = the section's centre of mass (the warp moves it off the seed).
+      cells.forEach((c, i) => { c.nx = sn[i] ? sx[i] / sn[i] : c.x; c.ny = sn[i] ? sy[i] / sn[i] : c.y; });
     }
-    const gridAt = (x, y) => clamp(Math.round(y / G), 0, gh - 1) * gw + clamp(Math.round(x / G), 0, gw - 1);
-    const cellAt = (x, y) => gid[gridAt(x, y)];
+    const cellAt = (x, y) => gid[clamp(Math.round(y / G), 0, gh - 1) * gw + clamp(Math.round(x / G), 0, gw - 1)];
     // Weights, spawn speeds and colour buckets are shared by every
     // particle in a section. Idle sections still get a little shimmer.
     function updateCells() {
@@ -1015,7 +1029,7 @@
         const cell = cells[i], sl = map.slots[i], heat = sl.name ? heatOf(sl.cpu) : 0;
         cell.weight = sl.name ? 1 + sl.cpu * 0.5 + sl.mem * 0.3 : 0.5;
         totalWeight += cell.weight;
-        cell.speed = sl.name ? 0.8 + heat * 1.1 : 0.55;
+        cell.speed = sl.name ? 0.8 + heat * 0.9 : 0.6;
         cell.bucket = !sl.name ? LEVELS * 2 : sl.name === card.name ? LEVELS * 2 + 2 : Math.round(heat * (LEVELS - 1));
       }
     }
@@ -1024,28 +1038,24 @@
       if (!cells.length) { p.cell = -1; p.x = rand(0, W); p.y = rand(0, H); p.speed = rand(0.7, 1.25); return; }
       let r = Math.random() * totalWeight, i = 0;
       for (; i < cells.length - 1; i++) if ((r -= cells[i].weight) <= 0) break;
-      // Keep the original distribution, including the seed fallback.
-      p.x = cells[i].x; p.y = cells[i].y;
+      p.x = cells[i].nx; p.y = cells[i].ny;
       for (let t = 0; t < 40; t++) {
         const x = rand(0, W), y = rand(0, H);
         if (cellAt(x, y) === i) { p.x = x; p.y = y; break; }
       }
       p.cell = i;
-      p.speed = rand(0.7, 1.15) * cells[i].speed;
+      p.speed = rand(0.7, 1.25) * cells[i].speed;
     }
-    // Seeds by best-candidate sampling, each with its own flow heading,
-    // so neighbouring sections visibly run different ways.
+    // Seeds by best-candidate sampling: evenly spread, stable for the session.
     function place(k) {
       cells = [];
       for (let i = 0; i < k; i++) {
         let best = null, bd = -1;
         for (let t = 0; t < 40; t++) {
-          const x = rand(0.04, 0.96) * W, y = rand(0.04, 0.96) * H;
+          const x = rand(0.06, 0.94) * W, y = rand(0.08, 0.92) * H;
           const d = cells.reduce((a, e) => Math.min(a, (e.x - x) ** 2 + (e.y - y) ** 2), Infinity);
           if (d > bd) { bd = d; best = { x, y }; }
         }
-        best.ang = (i * 2.39996) % TAU; best.cos = Math.cos(best.ang); best.sin = Math.sin(best.ang);
-        best.sign = i % 2 ? -1 : 1;
         cells.push(best);
       }
     }
@@ -1068,8 +1078,7 @@
         fluid = new Fluid(48, clamp(Math.round(48 * h / w), 22, 96));
         field = new Fluid(Math.ceil(w / (22 * U)), Math.ceil(h / (22 * U)));
         field.still = false;
-        // Colour buckets × 4 border-fade levels, so a batch shares one alpha.
-        buckets = Array.from({ length: (LEVELS * 2 + 3) * 4 }, () => []);
+        buckets = Array.from({ length: LEVELS * 2 + 3 }, () => []);
       },
       stir(x, y, vx, vy) {
         fluid.inject(x / W, y / H, vx / W, vy / H, 145 * U / W);
@@ -1104,49 +1113,56 @@
           const x = p.x / W, y = p.y / H;
           const speed = 1150 * U * p.speed;
           field.sample(x, y, tmp2);
-          let dx = tmp2[0] * speed, dy = tmp2[1] * speed;
-          const cell = p.cell >= 0 ? cells[p.cell] : null;
-          if (cell) {
-            // Alternate the swirl's handedness per section and add a
-            // steady drift along its heading. Both keep the field
-            // divergence-free (rotating it would create sinks), and
-            // neighbours visibly run different ways.
-            dx = dx * cell.sign + cell.cos * speed * 0.045; dy = dy * cell.sign + cell.sin * speed * 0.045;
-          }
+          const dx = tmp2[0] * speed, dy = tmp2[1] * speed;
           fluid.sample(x, y, tmp2);
           p.px = p.x; p.py = p.y;
           p.x += (dx + tmp2[0] * W) * dt; p.y += (dy + tmp2[1] * H) * dt;
           p.age += dt;
-          const out = p.x < -5 || p.y < -5 || p.x > W + 5 || p.y > H + 5;
-          const gi = cell && !out ? gridAt(p.x, p.y) : -1;
-          // Leaving your own section ends the trail; by then it has faded.
-          if (p.age > p.life || out || (cell && gid[gi] !== p.cell)) { spawn(p); p.px = p.x; p.py = p.y; continue; }
-          const e = gi >= 0 ? gedge[gi] : 255;
-          const fade = e < 64 ? 0 : e < 128 ? 1 : e < 192 ? 2 : 3;
-          const bucket = cell ? cell.bucket : LEVELS * 2;
-          const base = bucket < LEVELS ? bucket + p.layer * LEVELS : bucket === LEVELS * 2 ? bucket + p.layer : bucket;
-          buckets[base * 4 + fade].push(p);
+          if (p.age > p.life || p.x < -5 || p.y < -5 || p.x > W + 5 || p.y > H + 5) { spawn(p); p.px = p.x; p.py = p.y; continue; }
+          const bucket = p.cell >= 0 && cells[p.cell] ? cells[p.cell].bucket : LEVELS * 2;
+          if (bucket < LEVELS) buckets[bucket + p.layer * LEVELS].push(p);
+          else if (bucket === LEVELS * 2) buckets[bucket + p.layer].push(p);
+          else buckets[bucket].push(p);
         }
         c.globalCompositeOperation = glow();
-        buckets.forEach((b, j) => {
+        buckets.forEach((b, i) => {
           if (!b.length) return;
-          const i = j >> 2, f = FADE[j & 3];
           const idle = i === LEVELS * 2 || i === LEVELS * 2 + 1, picked = i === LEVELS * 2 + 2;
           const front = picked || i === LEVELS * 2 + 1 || (!idle && i >= LEVELS);
           const ps = picked && map.slots[b[0].cell];
           const col = picked ? mix(HEAT[heatIdx(ps ? ps.cpu : 0)], PAL.bright, 0.45) : idle ? PAL.idle : HEAT[Math.round((i % LEVELS) / (LEVELS - 1) * (HEAT_STEPS - 1))];
           c.beginPath();
           for (const p of b) { c.moveTo(p.px, p.py); c.lineTo(p.x, p.y); }
-          if (front) { c.lineWidth = 8 * U; c.strokeStyle = rgba(col, (PAL.light ? 0.04 : 0.095) * f); c.stroke(); }
+          if (front) { c.lineWidth = 8 * U; c.strokeStyle = rgba(col, PAL.light ? 0.04 : 0.095); c.stroke(); }
           c.lineWidth = (front ? 1.85 : 1.05) * U;
-          c.strokeStyle = rgba(col, (front ? 0.96 : 0.55) * (PAL.light ? 0.68 : 1) * f); c.stroke();
+          c.strokeStyle = rgba(col, (front ? 0.96 : 0.55) * (PAL.light ? 0.68 : 1)); c.stroke();
         });
         c.globalCompositeOperation = "source-over";
-        if (hoverCell >= 0 && Math.random() < 0.004) hoverCell = -1;
+
+        // Section nodes + names, only while you press (eases in/out).
+        // Drawn on a trails canvas, so they fade with the wash on release.
+        reveal = lerp(reveal, press.on || root.classList.contains("amb-awake") ? 1 : 0, 1 - Math.exp(-dt * (press.on ? 8 : 3)));
+        if (map && reveal > 0.02) {
+          c.font = `600 ${Math.round(11.5 * U)}px ${FONT}`; c.textAlign = "center"; c.lineJoin = "round";
+          for (let i = 0; i < cells.length; i++) {
+            const sl = map.slots[i], e = cells[i];
+            if (!sl.name) continue;
+            const col = HEAT[heatIdx(sl.cpu)], on = sl.name === card.name || i === hoverCell;
+            c.globalAlpha = reveal;
+            dot(c, e.nx, e.ny, (3 + heatOf(sl.cpu) * 3) * U, mix(col, PAL.bright, 0.45), 0.95);
+            c.strokeStyle = rgba(on ? PAL.bright : col, 0.85); c.lineWidth = 1.3 * U;
+            c.beginPath(); c.arc(e.nx, e.ny, (on ? 15 : 10) * U, 0, TAU); c.stroke();
+            const txt = `${sl.name} ${sl.cpu >= 10 ? sl.cpu.toFixed(0) : sl.cpu.toFixed(1)}%`;
+            c.lineWidth = 3.5 * U; c.strokeStyle = rgba(PAL.bg, 0.9); c.strokeText(txt, e.nx, e.ny - 16 * U);
+            c.fillStyle = rgba(mix(col, PAL.bright, 0.35), 0.95); c.fillText(txt, e.nx, e.ny - 16 * U);
+          }
+          c.globalAlpha = 1; c.textAlign = "start";
+        }
+        if (hoverCell >= 0 && !press.on && Math.random() < 0.01) hoverCell = -1;
       },
       hud: () => `${heading("FLOW")}<div class="amb-sub">${map ? `${map.slots.filter((sl) => sl.name).length} sections, one per process · density + colour = CPU` : "waiting for processes…"}</div>
         ${heatKey(HEAT)}
-        <div class="amb-hint">Tap a section to see its process · drag to swirl</div>`,
+        <div class="amb-hint">Press to see each section's process · tap one for details · drag to swirl</div>`,
     };
   })();
 
@@ -1159,8 +1175,28 @@
   // ══════════════════════════════════════════════════════════════
   const signal = (() => {
     const M = 140, ROWS = 68, EVERY = 0.6;   // samples per line, history lines, s per line
-    let rows = [], acc = 0, tilt = 0.5, tiltT = 0.5, weights, seen = null;
+    let rows = [], acc = 0, tilt = 0.5, tiltT = 0.5, weights, seen = null, lx0 = 0, lwide = 0;
     const target = new Float32Array(M), live = new Float32Array(M), tmp = new Float32Array(M);
+    // Colour: each line carries a snapshot of the per-core loads and the
+    // net rates, eased like the shape. Its stroke is a left→right gradient:
+    // download hue · one stop per core (theme cool → amber → red by that
+    // core's load) · upload hue. Far lines sink toward the dim ink.
+    const MAXC = 64, cores = new Float32Array(MAXC), coresT = new Float32Array(MAXC);
+    let ncores = 0, rxv = 0, txv = 0, rxT = 0, txT = 0;
+    const corePos = (k, n) => 0.22 + 0.56 * (k + 0.5) / n;
+    function stops(src, n, rx, tx, fade) {
+      const dl = PAL.cells[2], ul = PAL.cells[6], out = [];
+      const tone = (col, lvl) => rgba(mix(mix(PAL.dim, col, 0.45 + 0.55 * lvl), PAL.dim, fade), 1);
+      out.push([0, tone(dl, rx)], [0.16, tone(dl, rx)]);
+      for (let k = 0; k < n; k++) out.push([corePos(k, n), tone(HEAT[heatIdx(src[k])], 0.6 + 0.4 * heatOf(src[k]))]);
+      out.push([0.84, tone(ul, tx)], [1, tone(ul, tx)]);
+      return out;
+    }
+    function paint(c, list) {
+      const g = c.createLinearGradient(lx0, 0, lx0 + lwide, 0);
+      for (const [pos, col] of list) g.addColorStop(pos, col);
+      return g;
+    }
     const log01 = (b) => clamp(Math.log10(1 + b / 300) / 5.2, 0, 1);  // ~300 B/s … ~50 MB/s
     // Rebuild the target shape when a new stats sample lands (1 Hz on
     // this layout). Wide core peaks + two blur passes keep it smooth.
@@ -1176,6 +1212,8 @@
         }
       }
       const rx = st && st.net ? log01(st.net.rx || 0) : 0, tx = st && st.net ? log01(st.net.tx || 0) : 0;
+      ncores = Math.min(n, MAXC); rxT = rx; txT = tx;
+      for (let k = 0; k < ncores; k++) coresT[k] = per[k];
       for (let i = 0; i < M; i++) {
         const x = i / (M - 1);
         let v = 0;
@@ -1190,6 +1228,7 @@
     function line(c, prof, d, top, bot, amp) {
       const depth = d ** 1.6;
       const y0 = lerp(top, bot, depth), wide = lerp(0.42, 0.94, depth) * W, x0 = (W - wide) / 2, a = amp * lerp(0.35, 1, depth);
+      lx0 = x0; lwide = wide;
       c.beginPath(); c.moveTo(x0, y0);
       for (let i = 0; i < M; i++) c.lineTo(x0 + wide * i / (M - 1), y0 - prof[i] * a);
       c.lineTo(x0 + wide, y0);
@@ -1198,7 +1237,8 @@
     }
     return {
       label: "SIGNAL",
-      init() { if (!rows.length) for (let i = 0; i < ROWS; i++) rows.push({ prof: new Float32Array(M), tone: -1 }); },
+      init() { if (!rows.length) for (let i = 0; i < ROWS; i++) rows.push({ prof: new Float32Array(M), cores: new Float32Array(MAXC), n: 0, rx: 0, tx: 0, sq: -1 }); },
+      palette() { for (const r of rows) r.sq = -1; },
       stir(x, y, vx, vy, down) { if (down) tiltT = clamp(tiltT + vy / H * 0.02, 0.15, 0.95); },
       tap() {},
       frame(c, dt, t) {
@@ -1211,13 +1251,13 @@
           const tex = 0.035 * (noise3(i * 0.16, t * 0.22, 3) + 1) * Math.sin(Math.PI * x) ** 2;
           live[i] += (target[i] + tex - live[i]) * k;
         }
+        for (let j = 0; j < ncores; j++) cores[j] += (coresT[j] - cores[j]) * k;
+        rxv += (rxT - rxv) * k; txv += (txT - txv) * k;
         acc += dt;
         while (acc >= EVERY) {
           acc -= EVERY;
           const row = rows.shift();
-          row.prof.set(live);
-          let peak = 0; for (let i = 0; i < M; i++) if (live[i] > peak) peak = live[i];
-          row.tone = peak > 0.75 ? heatIdx(peak * 100) : -1; row.key = -1;
+          row.prof.set(live); row.cores.set(cores); row.n = ncores; row.rx = rxv; row.tx = txv; row.sq = -1;
           rows.push(row);
         }
         tilt = lerp(tilt, tiltT, 1 - Math.exp(-dt * 4));
@@ -1230,23 +1270,24 @@
           const d = (r + 1 - phase) / ROWS;          // 0 far … 1 near (newest copy sits on the live line)
           if (d <= 0) continue;
           const row = rows[r], depth = line(c, row.prof, d, top, bot, amp);
-          // Most lines keep the same RGB for many frames as they recede.
-          const col = row.tone < 0 ? PAL.fg : HEAT[row.tone];
-          const red = lerp(PAL.dim[0], col[0], depth) | 0, green = lerp(PAL.dim[1], col[1], depth) | 0;
-          const blue = lerp(PAL.dim[2], col[2], depth) | 0, key = red << 16 | green << 8 | blue;
-          if (key !== row.key) { row.key = key; row.ink = `rgb(${red},${green},${blue})`; }
-          c.strokeStyle = row.ink;
+          // Stop colours only change in 1/24 depth steps; the gradient
+          // itself is rebuilt each frame because the line keeps moving.
+          const q = Math.round(depth * 24);
+          if (q !== row.sq) { row.sq = q; row.stops = stops(row.cores, row.n, row.rx, row.tx, (1 - q / 24) * 0.8); }
+          c.strokeStyle = row.n ? paint(c, row.stops) : rgba(PAL.dim, 1);
           // The far end fades out over a few lines instead of popping.
           c.globalAlpha = opacity(lerp(0.25, 0.9, depth) * clamp(d * ROWS / 8, 0, 1)); c.lineWidth = lerp(0.7, 1.6, depth) * U;
           c.stroke(); c.globalAlpha = 1;
         }
         line(c, live, 1, top, bot, amp);
-        c.strokeStyle = ink(PAL.accent); c.lineWidth = 1.9 * U; c.stroke();
+        const front = stops(cores, ncores, rxv, txv, 0);
+        c.strokeStyle = ncores ? paint(c, front) : ink(PAL.accent); c.lineWidth = 2.1 * U; c.stroke();
+        if (!PAL.light) { c.globalAlpha = 0.18; c.lineWidth = 7 * U; c.globalCompositeOperation = "lighter"; c.stroke(); c.globalCompositeOperation = "source-over"; c.globalAlpha = 1; }
       },
       hud() {
         const st = STATS, fmt = (b) => (b >= 1e6 ? (b / 1e6).toFixed(1) + " MB/s" : b >= 1e3 ? (b / 1e3).toFixed(0) + " KB/s" : (b | 0) + " B/s");
         return `${heading("SIGNAL")}<div class="amb-sub">${st && st.cpu ? `${st.cpu.per.length} cores · CPU ${st.cpu.avg.toFixed(0)}%` : "waiting for stats…"}${st && st.net ? ` · ↓ ${fmt(st.net.rx || 0)} · ↑ ${fmt(st.net.tx || 0)}` : ""}</div>
-          <div class="amb-sub">peaks = cores · left = download · right = upload · last ~40 s</div>
+          <div class="amb-sub">peaks = cores (colour = load) · <span style="color:${rgba(PAL.cells[2], 1)}">left = download</span> · <span style="color:${rgba(PAL.cells[6], 1)}">right = upload</span> · last ~40 s</div>
           <div class="amb-hint">Drag up/down to tilt</div>`;
       },
     };
@@ -1719,7 +1760,7 @@
         }
         for (const a of vp) if (a[2] > 0) dot(c, a[0], a[1], 2.4 * U, PAL.ice, 0.8);
 
-        // Processes. Size follows perspective; colour and glow follow CPU.
+        // Processes. Colour = cell (process family), size + warm glow = CPU.
         labels.length = 0;
         const ease = 1 - Math.exp(-dt * 2.5);
         c.globalCompositeOperation = glow();
@@ -1729,11 +1770,13 @@
           pt.vis = tmp[2] > 0 && tmp[0] > -40 && tmp[0] < W + 40 && tmp[1] > -40 && tmp[1] < H + 40;
           if (!pt.vis) continue;
           pt.sx = tmp[0]; pt.sy = tmp[1]; pt.z = tmp[2];
-          const h = heatOf(pt.cpu), col = HEAT[Math.round(h * (HEAT_STEPS - 1))];
+          const h = heatOf(pt.cpu), hot = HEAT[Math.round(h * (HEAT_STEPS - 1))], col = PAL.cells[pt.cell];
           const r = clamp((0.016 + h * 0.022) * F / tmp[2], 0.9 * U, (7 + h * 7) * U);
           const fog = clamp(1.6 - tmp[2] / (distance + 1.5), 0.25, 1);
-          if (h > 0.15 || pt === hover || (card.name && pt.name === card.name)) halo(c, col, pt.sx, pt.sy, r * 6, (0.2 + h * 0.6) * fog);
+          if (h > 0.15) halo(c, hot, pt.sx, pt.sy, r * 6, (0.25 + h * 0.65) * fog);
+          else if (pt === hover || (card.name && pt.name === card.name)) halo(c, col, pt.sx, pt.sy, r * 6, 0.5 * fog);
           dot(c, pt.sx, pt.sy, r, col, 0.9 * fog);
+          if (h > 0.35) dot(c, pt.sx, pt.sy, r * 0.55, hot, fog);
           pt.r = r;
           if (zoom > 1.7 && r > 2.6 * U) labels.push(pt);
         }
@@ -1762,15 +1805,24 @@
             const b = boxes[count];
             b.x = x; b.end = x + pt.width; b.y = y; b.next = bands[band]; bands[band] = count++;
             c.strokeText(pt.label, x, y);
-            c.fillStyle = rgba(mix(HEAT[heatIdx(pt.cpu)], PAL.bright, 0.4), alpha); c.fillText(pt.label, x, y);
+            c.fillStyle = rgba(mix(PAL.cells[pt.cell], PAL.bright, 0.35), alpha); c.fillText(pt.label, x, y);
           }
         }
       },
       hud() {
         let busy = 0;
         for (const pt of pts.values()) if (pt.cpu >= 1) busy++;
+        // Legend: each cell's colour and the process families it holds.
+        const fam = CELLS.map(() => new Map());
+        for (const pt of pts.values()) fam[pt.cell].set(pt.name, (fam[pt.cell].get(pt.name) || 0) + 1 + pt.cpu);
+        const keys = fam.map((m, i) => {
+          if (!m.size) return "";
+          const top = [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, 2).map(([n]) => esc(n)).join(" · ");
+          return `<span class="amb-cellkey"><i style="background:${rgba(PAL.cells[i], 1)}"></i>${top}</span>`;
+        }).join("");
         return `${heading("TESSERACT")}<div class="amb-sub">${pts.size} processes in 8 cells · ${busy} using CPU · zoom ${zoom.toFixed(1)}×</div>
-          ${heatKey(HEAT)}
+          <div class="amb-cells">${keys}</div>
+          <div class="amb-sub">colour = cell · size + glow = CPU</div>
           ${zoomT > 1.05 || focus ? `<button class="amb-badge amb-reset" data-amb-action="scene-reset">RESET VIEW</button>` : ""}
           <div class="amb-hint">Drag to orbit · pinch / scroll to zoom · tap to dive · tap a point to inspect</div>`;
       },
@@ -1873,7 +1925,7 @@
       root.classList.remove("amb-awake", "amb-tipping");
       configRequest?.abort(); configRequest = null;
       still?.remove(); still = null;
-      touches.clear(); ptr.down = false; ptr.pinch = ptr.t = 0;
+      touches.clear(); ptr.down = false; ptr.pinch = ptr.t = 0; press.on = false;
     }
   }
 
@@ -1901,7 +1953,7 @@
     tipTimer = setTimeout(() => root.classList.remove("amb-tipping"), 4500);
   }
   const tipEl = document.createElement("div");
-  tipEl.className = "amb-tip"; tipEl.textContent = "Press and hold anywhere for scenes · ⚙ for settings";
+  tipEl.className = "amb-tip"; tipEl.textContent = "Press and hold anywhere for scenes and settings";
   root.appendChild(tipEl);
 
   // Scene rotation lives in the main Settings menu (SCENE ROTATION row);
@@ -1938,7 +1990,8 @@
   }
 
   // Settings live in a large top-right button (the header is hidden in
-  // this layout and a dock chip was too small to hit on a panel).
+  // this layout). Like the dock it only appears on press-and-hold, so
+  // nothing sits on top of the art the rest of the time.
   const gearEl = document.createElement("button");
   gearEl.className = "amb-gear"; gearEl.dataset.ambAction = "settings";
   gearEl.setAttribute("aria-label", "Settings"); gearEl.title = "Settings"; gearEl.textContent = "⚙";
@@ -1975,6 +2028,7 @@
   canvas.addEventListener("pointerdown", (e) => {
     stop(e);
     touches.set(e.pointerId, { x: e.clientX * DPR, y: e.clientY * DPR });
+    press.on = true; press.at = performance.now();
     if (touches.size === 2) { ptr.pinch = spread(); ptr.down = false; clearTimeout(holdTimer); return; }
     ptr.down = true; ptr.x = ptr.sx = e.clientX * DPR; ptr.y = ptr.sy = e.clientY * DPR; ptr.t = ptr.st = performance.now();
     try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
@@ -2004,13 +2058,14 @@
     stop(e);
     touches.delete(e.pointerId);
     clearTimeout(holdTimer);
+    if (!touches.size) { press.on = false; press.at = performance.now(); }
     if (ptr.pinch) { if (!touches.size) ptr.pinch = 0; ptr.down = false; return; }
     if (swallow) { swallow = false; ptr.down = false; return; }
     if (ptr.down && performance.now() - ptr.st < 350 && Math.hypot(ptr.x - ptr.sx, ptr.y - ptr.sy) < 12 * DPR) sceneCall("tap", ptr.x, ptr.y);
     ptr.down = false;
   };
   canvas.addEventListener("pointerup", up);
-  canvas.addEventListener("pointercancel", (e) => { stop(e); clearTimeout(holdTimer); touches.delete(e.pointerId); ptr.down = false; if (!touches.size) ptr.pinch = 0; });
+  canvas.addEventListener("pointercancel", (e) => { stop(e); clearTimeout(holdTimer); touches.delete(e.pointerId); ptr.down = false; if (!touches.size) { ptr.pinch = 0; press.on = false; } });
   canvas.addEventListener("wheel", (e) => {
     if (!active || !scene.wheel) return;
     e.preventDefault();

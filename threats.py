@@ -20,6 +20,7 @@ never opens the scene pays for it (or makes any outbound request).
 import array
 import bisect
 import collections
+import concurrent.futures
 import csv
 import gzip
 import io
@@ -206,9 +207,13 @@ def _poll_blocklist(window: int) -> None:
     seen_ip: set[str] = set()
     n = ok = 0
     batch: list[tuple[str, str]] = []
-    for svc, kind in SERVICES:
-        body = _get(f"{BLOCKLIST_URL}?time={int(window)}&service={svc}",
-                    BLOCKLIST_URL + "?", MAX_BYTES)
+    # The six small lists are fetched together (one round-trip of wait
+    # instead of six, so the map fills within a couple of seconds), then
+    # read in SERVICES order so "all" only adds what the named lists missed.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(SERVICES)) as pool:
+        bodies = list(pool.map(lambda sv: _get(f"{BLOCKLIST_URL}?time={int(window)}&service={sv[0]}",
+                                               BLOCKLIST_URL + "?", MAX_BYTES), SERVICES))
+    for (svc, kind), body in zip(SERVICES, bodies):
         if body is None:
             continue
         ok += 1
@@ -218,7 +223,6 @@ def _poll_blocklist(window: int) -> None:
                 continue
             seen_ip.add(ip)
             batch.append((ip, kind))
-        time.sleep(1)   # be gentle with a free service
     # Interleave kinds so the UI's drip-feed doesn't play one colour at a time.
     batch.sort(key=lambda b: hash(b[0]))
     for ip, kind in batch:
