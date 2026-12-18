@@ -101,6 +101,7 @@ Some settings are editable live from the kiosk UI and persisted server-side (the
 - **NETWORK** — gateway, external and DNS-test ping targets. Blank gateway = auto-detect the default route; every field accepts an IP or hostname and is validated before saving.
 - **CONTAINERS** — a watch list of `name → host` targets pinged for up/down health (up = green, down = red, pending = neutral). The probe **interval** (default 5 s) and a **max-per-cycle** cap (default 8) are configurable; when the list is longer than the cap the pings stagger across cycles so the host isn't flooded. The CONTAINERS widget autohides until at least one target is configured. **On Proxmox, name each entry exactly like its container / VM** (e.g. `pihole`): vigosk then knows which machine runs it (across all paired nodes), shows STOPPED / NO REPLY accurately, and follows it when you migrate it to another node. Tap **SVC** in a hub footer for the per-machine view.
 - **WEATHER** — current conditions for the HUB layouts, from the keyless [Open-Meteo](https://open-meteo.com) API. **Off by default** (a fresh install makes no outbound request); set latitude / longitude, °C / °F and a label to turn it on. The fetch is done server-side against one fixed HTTPS host, so the page never talks to a third party.
+- **THREAT FEED** (`"threats": {"enabled": true}` in the config, or tap **SIMULATED** on the AMBIENT → THREATS scene) — real attack origins for the threat map. **Off by default.** When on, `metrics.py` polls [blocklist.de](https://www.blocklist.de)'s keyless "reported in the last few minutes" lists (ssh / mail / web / bots) every 3 minutes, geolocates each IP to a country with the free [DB-IP Lite](https://db-ip.com/db/download/ip-to-country-lite) database (CC BY 4.0, downloaded monthly into `/var/cache/vigosk` or `~/.cache/vigosk`), and tails the local `fail2ban` log so bans on *this* machine land on "home" (your weather location). The page only ever receives a country-level position and a /24-masked address. The collector is lazy: it starts when the scene is opened and parks a few minutes after it's closed.
 
 ---
 
@@ -116,6 +117,9 @@ Some settings are editable live from the kiosk UI and persisted server-side (the
 | `T`       | theme picker                                                    |
 | `A` · `D` | previous / next theme                                           |
 | `1` – `9` | default · gauges · heatmap · flowstrip · minimal · hub · hub·cards · fleet · hub·fleet |
+| `0`       | ambient scenes                                                  |
+| `← →`     | AMBIENT: previous / next scene                                  |
+| `R`       | AMBIENT: auto-rotate scenes every 5 minutes                     |
 | `V`       | FLEET layout: cycle auto / columns / list view                  |
 | `↑ ↓ ← →` | navigate menu actions                                           |
 | `Enter`   | activate focused action                                         |
@@ -146,7 +150,7 @@ The step-by-step guide covers firewalls (Proxmox, ufw, firewalld), Tailscale, da
 
 ## Layouts
 
-Nine built-in layouts, switch with `1`–`9` or the picker (`L`).
+Ten built-in layouts, switch with `1`–`9`, `0` or the picker (`L`).
 
 **default** — six-row strip: CPU, MEM, GPU, DISK, NET, PING.
 
@@ -178,6 +182,19 @@ Nine built-in layouts, switch with `1`–`9` or the picker (`L`).
 
 ![hub · fleet layout](docs/screenshots/hub-fleet.png)
 
+**ambient** — full-screen generative scenes for a screen nobody is reading: tap the screen for the scene dock, or use `←` `→`. Drag a finger (or move the mouse) through any scene to stir it. Every scene draws in the active theme's colours and scales to the screen it's on.
+
+| Scene | What it is |
+| ----- | ---------- |
+| **NEURAL** | a brain built from ~300 graph nodes, Obsidian-style. Synapses fire along the edges and cascade, with the firing rate tied to CPU load; dragging pushes the nodes through a small fluid field. Tap to fire a node. |
+| **THREATS** | a dot-matrix world map of attack origins, heat building where reports cluster, colour-coded by service (SSH / MAIL / WEB / BOT) with a live ticker and top-origins list. Real data when the [threat feed](#runtime-settings-kiosk-settings--s) is on (global targets are illustrative cloud regions; local fail2ban bans hit HOME); a clearly-labelled simulation otherwise. |
+| **FLOW** | an aurora of particles riding a curl-noise field. Drag to swirl, tap to burst. |
+| **WARP** | a starfield whose speed is this machine's network throughput. Drag to steer. |
+| **SONAR** | a radar sweep over your watched containers: bearing is fixed per host, range is ping latency, down hosts blink red. |
+| **CIPHER** | digital rain where the gold columns spell live process and host names. |
+
+Pick **↻ AUTO** in the dock (or press `R`) to rotate scenes every five minutes. Open a scene directly with `?layout=ambient&scene=threats`.
+
 Each layout has its own widget config (slots on/off, order). Reset a layout to defaults via the `↻` on its swatch in the picker (`L`), or via the Widgets modal (`W`) for the active layout.
 
 ## Themes
@@ -203,7 +220,8 @@ Ten terminal-friendly themes (cyberpunk, wireframe, e-ink, amber, matrix, solari
   │  index.html        │   │  127.0.0.1:8765           │      │  reads /proc, /sys  │
   │  app.js            │◄─►│  • /  /static/…           │      │  every 2 s          │
   │  layouts.js        │   │  • /api/stats  (10 Hz)    │      │  (no open ports)    │
-  │  fleet.js          │   │  • /api/config            │      └─────────┬───────────┘
+  │  fleet.js          │   │  • /api/config            │
+  │  ambient.js        │   │  • /api/threats (opt-in)  │      └─────────┬───────────┘
   └────────────────────┘   │  • /api/fleet ─────┐      │                │ HTTPS push,
                            │  daemon samplers:  │      │                │ pinned cert
                            │  fast/proc/ping/   │      │                ▼

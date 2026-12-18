@@ -11,7 +11,7 @@
 // same numbers the user sees on the default panel.
 // ══════════════════════════════════════════════════════════════════
 
-const LAYOUTS = ["default", "gauges", "heatmap", "flowstrip", "minimal", "hub", "hubcards", "fleet", "hubfleet"];
+const LAYOUTS = ["default", "gauges", "heatmap", "flowstrip", "minimal", "hub", "hubcards", "fleet", "hubfleet", "ambient"];
 const LAYOUT_LABELS = {
   default:    "DEFAULT",
   gauges:     "GAUGES",
@@ -22,6 +22,7 @@ const LAYOUT_LABELS = {
   hubcards:   "HUB · CARDS",
   fleet:      "FLEET",
   hubfleet:   "HUB · FLEET",
+  ambient:    "AMBIENT",
 };
 const LAYOUT_CHIP = {
   default:    "DFLT",
@@ -33,6 +34,7 @@ const LAYOUT_CHIP = {
   hubcards:   "CARD",
   fleet:      "FLT",
   hubfleet:   "HFLT",
+  ambient:    "AMB",
 };
 
 let currentLayout = (() => {
@@ -247,6 +249,25 @@ function buildLayoutSwatch(name) {
     const strip = document.createElement("div");
     strip.className = "strip";
     preview.append(top, strip);
+  } else if (name === "ambient") {
+    // A little node graph — the NEURAL scene in miniature.
+    const pts = [[18, 30], [34, 18], [52, 24], [70, 16], [82, 34], [64, 44], [44, 50], [26, 54], [58, 66], [38, 74]];
+    const links = [[0, 1], [1, 2], [2, 3], [3, 4], [4, 5], [5, 2], [5, 6], [6, 7], [7, 0], [6, 8], [8, 9], [9, 7], [1, 6]];
+    for (const [a, b] of links) {
+      const [x1, y1] = pts[a], [x2, y2] = pts[b];
+      const e = document.createElement("div");
+      e.className = "e";
+      e.style.left = x1 + "%"; e.style.top = y1 + "%";
+      e.style.width = Math.hypot(x2 - x1, (y2 - y1) * 0.6) + "%";
+      e.style.transform = "rotate(" + Math.atan2((y2 - y1) * 0.6, x2 - x1) + "rad)";
+      preview.appendChild(e);
+    }
+    for (const [x, y] of pts) {
+      const n = document.createElement("div");
+      n.className = "n";
+      n.style.left = "calc(" + x + "% - 2px)"; n.style.top = "calc(" + y + "% - 2px)";
+      preview.appendChild(n);
+    }
   }
 
   const label = document.createElement("div");
@@ -3242,6 +3263,7 @@ window.addEventListener("keydown", (e) => {
     case "7": e.preventDefault(); applyLayout("hubcards");  break;
     case "8": e.preventDefault(); applyLayout("fleet");     break;
     case "9": e.preventDefault(); applyLayout("hubfleet");  break;
+    case "0": e.preventDefault(); applyLayout("ambient");   break;
     case "v":
       if (currentLayout === "fleet" && typeof window.__kioskFleetCycleView === "function") {
         e.preventDefault(); window.__kioskFleetCycleView();

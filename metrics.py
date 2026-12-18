@@ -42,6 +42,9 @@ STATIC_FILES: dict[str, tuple[Path, str]] = {
     "/static/layouts.js":  (STATIC_DIR / "layouts.js",  "application/javascript; charset=utf-8"),
     "/static/fleet.css":   (STATIC_DIR / "fleet.css",   "text/css; charset=utf-8"),
     "/static/fleet.js":    (STATIC_DIR / "fleet.js",    "application/javascript; charset=utf-8"),
+    "/static/ambient.css": (STATIC_DIR / "ambient.css", "text/css; charset=utf-8"),
+    "/static/ambient.js":  (STATIC_DIR / "ambient.js",  "application/javascript; charset=utf-8"),
+    "/static/ambient-map.js": (STATIC_DIR / "ambient-map.js", "application/javascript; charset=utf-8"),
 }
 
 # ── Browser-facing hardening ─────────────────────────────────────────
@@ -257,6 +260,12 @@ _DEFAULT_CONFIG = {
         "unit":    "c",   # "c" | "f"
         "label":   "",
     },
+    "threats": {
+        # Opt-in live feed for the AMBIENT layout's THREATS scene
+        # (blocklist.de + DB-IP + local fail2ban). Off ⇒ the scene runs a
+        # clearly-labelled simulation and makes no outbound requests.
+        "enabled": False,
+    },
 }
 
 _CONFIG_LOCK = threading.Lock()
@@ -324,6 +333,9 @@ def _sanitize_config(raw: dict) -> dict:
         # Can't be enabled without a valid location — prevents an
         # "enabled but nowhere" state that would just error every cycle.
         cfg["weather"]["enabled"] = bool(wx.get("enabled", False)) and lat is not None and lon is not None
+    th = raw.get("threats")
+    if isinstance(th, dict):
+        cfg["threats"]["enabled"] = bool(th.get("enabled", False))
     return cfg
 
 
@@ -965,6 +977,7 @@ def _load_module(name: str, path: Path):
 
 _agent_mod = _load_module("vigosk_agent", ROOT / "agent" / "vigosk_agent.py")
 _fleet_mod = _load_module("vigosk_fleet", ROOT / "fleet.py")
+_threats_mod = _load_module("vigosk_threats", ROOT / "threats.py")
 
 _FLEET_LOCK = threading.Lock()
 _FLEET_LOCAL: dict = {
@@ -972,6 +985,25 @@ _FLEET_LOCAL: dict = {
     "hist": {k: collections.deque(maxlen=FLEET_HIST) for k in ("t", "cpu", "mem", "rx", "tx")},
 }
 _FLEET_STATE = {"last_req": 0.0, "running": False}
+
+
+def _threats_payload(query: str) -> dict:
+    cfg = _get_config()
+    wx = cfg.get("weather", {})
+    # "Home" for local fail2ban arcs = the weather location, coarsened.
+    home = None
+    if wx.get("lat") is not None and wx.get("lon") is not None:
+        home = {"lat": round(wx["lat"], 1), "lon": round(wx["lon"], 1)}
+    if _threats_mod is None:
+        return {"enabled": False, "home": home, "error": "threats module unavailable"}
+    since = 0
+    for part in query.split("&"):
+        if part.startswith("since="):
+            try:
+                since = max(0, int(part[6:]))
+            except ValueError:
+                pass
+    return _threats_mod.payload(bool(cfg.get("threats", {}).get("enabled")), since, home)
 
 
 def _fleet_local_loop() -> None:
@@ -1508,6 +1540,9 @@ class Handler(BaseHTTPRequestHandler):
             return
         if path == "/api/fleet":
             self._send_json(200, _fleet_payload("hist=1" in (u.query or "")))
+            return
+        if path == "/api/threats":
+            self._send_json(200, _threats_payload(u.query or ""))
             return
         if path == "/api/services":
             self._send_json(200, _services_payload())

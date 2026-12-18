@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="static/themes.css">
 <link rel="stylesheet" href="static/layouts.css">
 <link rel="stylesheet" href="static/fleet.css">
+<link rel="stylesheet" href="static/ambient.css">
 </head>
 <body>
 
@@ -41,6 +42,7 @@
     <span class="vigosk-help-key">T</span><span class="vigosk-help-desc">theme picker</span>
     <span class="vigosk-help-key">A · D</span><span class="vigosk-help-desc">previous / next theme</span>
     <span class="vigosk-help-key">1 – 9</span><span class="vigosk-help-desc">default · gauges · heatmap · flowstrip · minimal · hub · hub·cards · fleet · hub·fleet</span>
+    <span class="vigosk-help-key">0</span><span class="vigosk-help-desc">ambient scenes (← → change scene · R auto-rotate)</span>
     <span class="vigosk-help-key">V</span><span class="vigosk-help-desc">fleet layout: auto / columns / list view</span>
     <span class="vigosk-help-key">↑ ↓ ← →</span><span class="vigosk-help-desc">navigate menu actions</span>
     <span class="vigosk-help-key">Enter</span><span class="vigosk-help-desc">activate focused action</span>
@@ -1003,8 +1005,20 @@
   </section>
 </template>
 
+<!-- ── Ambient layout ─────────────────────────────────────────────
+     Active when documentElement[data-layout="ambient"]. Full-bleed
+     canvas scenes (static/ambient.js): NEURAL · THREATS · FLOW · WARP
+     · SONAR · CIPHER. The render loop only runs while this is shown. -->
+<div class="layout layout-ambient" id="layout-ambient">
+  <canvas id="ambient-canvas"></canvas>
+  <div class="amb-hud" id="ambient-hud"></div>
+  <div class="amb-dock" id="ambient-dock"></div>
+</div>
+
 <script src="static/app.js"></script>
 <script src="static/layouts.js"></script>
 <script src="static/fleet.js"></script>
+<script src="static/ambient-map.js"></script>
+<script src="static/ambient.js"></script>
 </body>
 </html>

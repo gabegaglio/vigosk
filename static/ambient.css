@@ -1,0 +1,97 @@
+/* ══════════════════════════════════════════════════════════════════
+   AMBIENT layout — full-bleed canvas scenes (static/ambient.js).
+   Every colour comes from the active theme's variables, so all ten
+   themes work without per-theme rules; scene canvases read the same
+   variables at runtime. Sizes clamp to the viewport so the HUD stays
+   legible from a phone up to a 4K wall panel.
+   ══════════════════════════════════════════════════════════════════ */
+[data-layout="ambient"] .panels,
+[data-layout="ambient"] .header { display: none; }
+[data-layout="ambient"] .layout-ambient { display: block; }
+[data-layout="ambient"] body::after { display: none; }   /* no scanlines over the art */
+
+.layout-ambient {
+  position: fixed; inset: 0; z-index: 10;
+  background: var(--bg);
+  overflow: hidden;
+  touch-action: none;            /* drags stir the scene, never scroll */
+  user-select: none; -webkit-user-select: none;
+}
+#ambient-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; }
+
+/* ── HUD (top-left) ─────────────────────────────────────────────── */
+.amb-hud {
+  position: absolute; left: clamp(10px, 2.2vw, 36px); top: clamp(8px, 2vh, 30px);
+  max-width: min(46ch, 44vw);
+  color: var(--fg); font-size: clamp(10px, 1.05vw + 0.3vh, 16px);
+  line-height: 1.45; pointer-events: none;
+  text-shadow: 0 0 6px var(--bg), 0 0 2px var(--bg);
+}
+.amb-hud button { pointer-events: auto; }
+.amb-title {
+  display: flex; align-items: center; gap: 0.8em; flex-wrap: wrap;
+  color: var(--accent); font-weight: 700; letter-spacing: 0.25em;
+  font-size: clamp(13px, 1.5vw + 0.4vh, 26px);
+}
+.amb-sub, .amb-dim { color: var(--dim); }
+.amb-badge {
+  font-size: 0.55em; letter-spacing: 0.15em; padding: 0.2em 0.6em;
+  border: 1px solid var(--dim); color: var(--dim); border-radius: 2px;
+  background: transparent; font-family: inherit; font-weight: 700;
+}
+.amb-badge.live { color: var(--crit); border-color: var(--crit); animation: amb-blink 1.6s steps(2) infinite; }
+.amb-badge.sim { color: var(--warn); border-color: var(--warn); cursor: pointer; }
+@keyframes amb-blink { 50% { opacity: 0.45; } }
+
+.amb-legend { display: flex; flex-wrap: wrap; gap: 0.3em 1em; margin: 0.5em 0; font-size: 0.85em; }
+.amb-kind { display: inline-flex; align-items: center; gap: 0.4em; color: var(--fg); }
+.amb-kind i { width: 0.7em; height: 0.7em; border-radius: 50%; display: inline-block; }
+.amb-top { margin: 0.4em 0 0.6em; font-size: 0.85em; width: min(24ch, 100%); }
+.amb-row { display: grid; grid-template-columns: 2.6ch 1fr 4ch; gap: 0.6em; align-items: center; }
+.amb-row span:last-child { text-align: right; color: var(--dim); }
+.amb-bar { height: 0.45em; background: var(--grid); border-radius: 1px; overflow: hidden; }
+.amb-bar i { display: block; height: 100%; background: var(--accent); }
+.amb-ticker { font-size: 0.8em; }
+.amb-tick { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0.92; }
+.amb-tick:nth-child(n+4) { opacity: 0.6; }
+.amb-tick:nth-child(n+6) { opacity: 0.35; }
+.amb-foot {
+  position: fixed; left: clamp(10px, 2.2vw, 36px); right: clamp(10px, 2.2vw, 36px);
+  bottom: clamp(6px, 1.2vh, 16px); font-size: clamp(9px, 0.7vw, 12px); color: var(--dim);
+  opacity: 0.7; text-align: right;
+}
+
+/* ── Scene dock (bottom-centre) — fades out when idle ───────────── */
+.amb-dock {
+  position: absolute; left: 50%; bottom: clamp(26px, 5vh, 60px); transform: translateX(-50%);
+  display: flex; flex-wrap: wrap; justify-content: center; gap: clamp(4px, 0.6vw, 10px);
+  max-width: 94vw;
+  opacity: 0; pointer-events: none; transition: opacity 0.6s ease;
+}
+.layout-ambient.amb-awake .amb-dock { opacity: 1; pointer-events: auto; }
+.amb-chip {
+  font-family: inherit; font-weight: 700; letter-spacing: 0.15em;
+  font-size: clamp(10px, 0.9vw + 0.2vh, 14px);
+  padding: clamp(6px, 0.9vh, 10px) clamp(9px, 1.1vw, 16px);
+  min-height: 34px;              /* finger-sized on touch panels */
+  color: var(--dim); background: var(--panel);
+  border: 1px solid var(--grid); border-radius: 2px; cursor: pointer;
+  touch-action: manipulation;
+}
+.amb-chip.on { color: var(--bg); background: var(--accent); border-color: var(--accent); }
+.amb-chip:active { transform: scale(0.95); }
+
+/* Narrow / short screens: keep the art, trim the chrome. */
+@media (max-width: 720px), (max-height: 480px) {
+  .amb-hud { max-width: 70vw; }
+  .amb-top, .amb-tick:nth-child(n+4) { display: none; }
+  .amb-foot { text-align: left; }
+}
+
+/* ── Layout-picker preview ─────────────────────────────────────── */
+.preview-ambient { position: relative; overflow: hidden; background: var(--bg); }
+.preview-ambient .n {
+  position: absolute; width: 4px; height: 4px; border-radius: 50%;
+  background: var(--accent); box-shadow: 0 0 4px var(--accent);
+}
+.preview-ambient .e { position: absolute; height: 1px; background: var(--dim-2, var(--dim)); transform-origin: 0 50%; opacity: 0.7; }
