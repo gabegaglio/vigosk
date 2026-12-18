@@ -62,7 +62,14 @@ function applyLayout(name, opts) {
   if (typeof window.__kioskApplyWidgets === "function") {
     window.__kioskApplyWidgets(name);
   }
+  // Hidden layouts don't tick, so paint the hub clock right away.
+  if (_HUB_LAYOUTS.includes(name) && typeof _hubTickClock === "function") _hubTickClock();
 }
+
+// Only the visible layout does work: renderers below bail unless their
+// layout is active, and app.js reads this to skip the default panels.
+window.__kioskLayout = () => currentLayout;
+const _HUB_LAYOUTS = ["hub", "hubcards", "hubfleet"];
 
 // Exposed for the settings modal in app.js so it can read the active
 // layout's user-facing label and reopen the picker.
@@ -463,8 +470,9 @@ function _gPickPrimaryDisk(disks) {
 // Public hook called from app.js refresh() with the latest stats and
 // the same EMA-smoothed values rendered on the default layout.
 window.layoutOnTick = function (s, sm) {
-  // Even when the gauges layout is hidden we still update its DOM so
-  // a switch presents instantly. Cost is just attribute writes.
+  // Each layout renders only while it's on screen; a switch repaints
+  // on the next tick (≤ one tick interval).
+  if (currentLayout !== "gauges") return;
   const cpuPct  = sm && Number.isFinite(sm.cpuPct)  ? sm.cpuPct  : (s.cpu && s.cpu.avg) || 0;
   const memPct  = sm && Number.isFinite(sm.memPct)  ? sm.memPct  : (s.mem && s.mem.percent) || 0;
   const diskPct = sm && Number.isFinite(sm.diskPct) ? sm.diskPct : (s.disk && s.disk.percent) || 0;
@@ -1097,7 +1105,7 @@ function _renderHeatmap(s, sm) {
 const _layoutOnTick_gauges = window.layoutOnTick;
 window.layoutOnTick = function (s, sm) {
   if (typeof _layoutOnTick_gauges === "function") _layoutOnTick_gauges(s, sm);
-  try { _renderHeatmap(s, sm); }
+  if (currentLayout === "heatmap") try { _renderHeatmap(s, sm); }
   catch (e) { /* keep ticks resilient if heatmap DOM not ready */ }
 };
 
@@ -1316,8 +1324,11 @@ function _renderFlowstrip(s, sm) {
 const _layoutOnTick_heatmap = window.layoutOnTick;
 window.layoutOnTick = function (s, sm) {
   if (typeof _layoutOnTick_heatmap === "function") _layoutOnTick_heatmap(s, sm);
-  try { _renderFlowstrip(s, sm); }
+  // History rings are cheap; keep them rolling so the sparklines are
+  // full when you switch here, but only touch the DOM when visible.
+  if (currentLayout === "flowstrip") try { _renderFlowstrip(s, sm); }
   catch (e) { /* keep ticks resilient if flowstrip DOM not ready */ }
+  else try { _fsPushHistory(s); } catch (e) {}
 };
 
 // ══════════════════════════════════════════════════════════════════
@@ -1586,7 +1597,7 @@ function _renderMinimal(s, sm) {
 const _layoutOnTick_flowstrip = window.layoutOnTick;
 window.layoutOnTick = function (s, sm) {
   if (typeof _layoutOnTick_flowstrip === "function") _layoutOnTick_flowstrip(s, sm);
-  try { _renderMinimal(s, sm); }
+  if (currentLayout === "minimal") try { _renderMinimal(s, sm); }
   catch (e) { /* keep ticks resilient if minimal DOM not ready */ }
 };
 
@@ -1661,6 +1672,7 @@ function _setAll(ids, text) {
 }
 
 function _hubTickClock() {
+  if (!_HUB_LAYOUTS.includes(currentLayout)) return;
   const now = new Date();
   const h = now.getHours(), m = now.getMinutes(), s = now.getSeconds();
   let h12 = h % 12; if (h12 === 0) h12 = 12;
@@ -2032,8 +2044,9 @@ function _closeServicesModal() {
 const _layoutOnTick_minimal = window.layoutOnTick;
 window.layoutOnTick = function (s, sm) {
   if (typeof _layoutOnTick_minimal === "function") _layoutOnTick_minimal(s, sm);
-  try { _renderHub(s, sm); }
+  if (_HUB_LAYOUTS.includes(currentLayout)) try { _renderHub(s, sm); }
   catch (e) { /* keep ticks resilient if hub DOM not ready */ }
+  else if (_svcModalOpen) _renderServicesModal();
 };
 
 // The clock is independent of the stats stream so it never stalls.

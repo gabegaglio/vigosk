@@ -675,62 +675,15 @@ let _lastStats = null;
 // idle disk i/o, …) advancing every tick instead of freezing on
 // repeating last-two-samples.
 window.__kioskFrame = 0;
+const SLOW_LAYOUTS = ["hub", "hubcards", "fleet", "hubfleet", "ambient"];
+let _lastStatsAt = 0;
 
-async function refresh() {
-  let s;
-  try {
-    const r = await fetch("api/stats", { cache: "no-store" });
-    s = await r.json();
-    // 403 = the server refused this hostname (DNS-rebinding guard) —
-    // say why instead of leaving a silently blank dashboard.
-    if (r.status === 403) { showErr((s && s.error) || "forbidden"); return; }
-    _lastStats = s;
-  } catch (e) { return; }
-
-  try {
-    if (!s || !s.cpu || !s.mem || !s.swap || !s.disk || !s.net) return;
-    const errEl = document.getElementById("__err");
-    if (errEl) errEl.remove();
-    if (!coresBuilt) {
-      buildCores(s.cpu.count);
-      coresBuilt = true;
-    }
-
-    // ── Smoothing: EMA every tick keeps numbers and bars from snapping ──
-    cpuSm.avg = ema(cpuSm.avg, s.cpu.avg);
-    s.cpu.per.forEach((v, i) => { cpuSm.per[i] = ema(cpuSm.per[i], v); });
-    memSm.pct  = ema(memSm.pct,  s.mem.percent);
-    memSm.swap = ema(memSm.swap, s.swap.percent);
-    memSm.disk = ema(memSm.disk, s.disk.percent);
-
-    // ── History push for sparklines: graph uses raw values for a real-time
-    //    heartbeat look; the number+bars use the smoothed values above. ──
-    const cpuRaw = (typeof s.cpu.raw === "number") ? s.cpu.raw : s.cpu.avg;
-    hist.cpu.push(cpuRaw);
-    hist.mem.push(s.mem.percent);
-    // Push GPU on the same fast tick as CPU/MEM so all sparklines scroll
-    // in sync. The latest server-side value is held between intel_gpu_top
-    // frames (~1 Hz upstream), giving the chart a stair-step shape but
-    // matching the cadence of the others.
-    hist.gpu.push((s.gpu && s.gpu.available) ? (s.gpu.busy || 0) : 0);
-    if (s.net.rx > peakRx) peakRx = s.net.rx;
-    if (s.net.tx > peakTx) peakTx = s.net.tx;
-
-    window.__kioskFrame = ++frame;
+// Everything drawn into the default layout's panels. Smoothing and the
+// history rings above keep running on every layout (they're cheap and
+// shared), but this DOM work only happens while the panels are visible.
+function renderDefaultPanels(s) {
     renderSpark(document.getElementById("cpu-spark"), hist.cpu.arr(), 100, frame);
     renderSpark(document.getElementById("mem-spark"), hist.mem.arr(), 100, frame);
-
-    // ── Clock + uptime (1Hz) ──
-    const now = Math.floor(s.ts);
-    if (now !== lastClockSec) {
-      lastClockSec = now;
-      tickClock();
-      setText(document.getElementById("uptime"), fmtUptime(s.uptime));
-    }
-
-    // ── Header ──
-    setText(document.getElementById("host"), s.host);
-    setText(document.getElementById("load"), s.load.map(x => x.toFixed(2)).join(" "));
 
     // CPU temperature display (inside CPU panel, next to big %).
     const tempEl = document.getElementById("cpu-temp");
@@ -912,6 +865,74 @@ async function refresh() {
 
     // ── Container health ──
     renderContainers(s.containers);
+}
+
+async function refresh() {
+  // Layouts without fast graphs (hub, fleet, ambient) only need ~1 Hz
+  // stats; skip the in-between ticks instead of fetching at 10 Hz.
+  const nowMs = performance.now();
+  const curLay = typeof window.__kioskLayout === "function" ? window.__kioskLayout() : "default";
+  if (SLOW_LAYOUTS.includes(curLay) && nowMs - _lastStatsAt < 1000) return;
+  _lastStatsAt = nowMs;
+  let s;
+  try {
+    const r = await fetch("api/stats", { cache: "no-store" });
+    s = await r.json();
+    // 403 = the server refused this hostname (DNS-rebinding guard) —
+    // say why instead of leaving a silently blank dashboard.
+    if (r.status === 403) { showErr((s && s.error) || "forbidden"); return; }
+    _lastStats = s;
+  } catch (e) { return; }
+
+  try {
+    if (!s || !s.cpu || !s.mem || !s.swap || !s.disk || !s.net) return;
+    const errEl = document.getElementById("__err");
+    if (errEl) errEl.remove();
+    if (!coresBuilt) {
+      buildCores(s.cpu.count);
+      coresBuilt = true;
+    }
+
+    // ── Smoothing: EMA every tick keeps numbers and bars from snapping ──
+    cpuSm.avg = ema(cpuSm.avg, s.cpu.avg);
+    s.cpu.per.forEach((v, i) => { cpuSm.per[i] = ema(cpuSm.per[i], v); });
+    memSm.pct  = ema(memSm.pct,  s.mem.percent);
+    memSm.swap = ema(memSm.swap, s.swap.percent);
+    memSm.disk = ema(memSm.disk, s.disk.percent);
+
+    // ── History push for sparklines: graph uses raw values for a real-time
+    //    heartbeat look; the number+bars use the smoothed values above. ──
+    const cpuRaw = (typeof s.cpu.raw === "number") ? s.cpu.raw : s.cpu.avg;
+    hist.cpu.push(cpuRaw);
+    hist.mem.push(s.mem.percent);
+    // Push GPU on the same fast tick as CPU/MEM so all sparklines scroll
+    // in sync. The latest server-side value is held between intel_gpu_top
+    // frames (~1 Hz upstream), giving the chart a stair-step shape but
+    // matching the cadence of the others.
+    hist.gpu.push((s.gpu && s.gpu.available) ? (s.gpu.busy || 0) : 0);
+    if (s.net.rx > peakRx) peakRx = s.net.rx;
+    if (s.net.tx > peakTx) peakTx = s.net.tx;
+
+    window.__kioskFrame = ++frame;
+    const lay = typeof window.__kioskLayout === "function" ? window.__kioskLayout() : "default";
+
+    // Header is hidden on AMBIENT; every other layout shows it.
+    if (lay !== "ambient") {
+      // ── Clock + uptime (1Hz) ──
+      const now = Math.floor(s.ts);
+      if (now !== lastClockSec) {
+        lastClockSec = now;
+        tickClock();
+        setText(document.getElementById("uptime"), fmtUptime(s.uptime));
+      }
+
+      // ── Header ──
+      setText(document.getElementById("host"), s.host);
+      setText(document.getElementById("load"), s.load.map(x => x.toFixed(2)).join(" "));
+    }
+
+    // The default panels only exist on screen in the default layout.
+    if (lay === "default") renderDefaultPanels(s);
 
     // ── Alternate layouts (gauges, …) — hand off the same smoothed
     // values rendered above so dial numbers match the default panels. ──
