@@ -1718,6 +1718,10 @@
     // in on and how far away it is.
     let zoom = 1, zoomT = 1, hover = null, F = 1, focus = null;
     let tx = 0, ty = 0, tz = 0, mx3 = 0, my3 = 0, mz3 = 0;   // current + manual target (3D)
+    // Two-finger gesture state: each gesture settles early into ZOOM
+    // (spread/pinch in place — may lock onto one process, once) or ROAM
+    // (fingers travel — follows them 1:1, never locks, coasts on release).
+    let gest = -1, gZoom = 1, gMove = 0, gMode = 0, gX = 0, gY = 0, gT = 0, vsx = 0, vsy = 0;
     let dragAt = -1, dragX = 0, dragY = 0, touchedAt = -1e9, flingYaw = 0, flingPitch = 0;
     // The ambient spin hands control to you while you interact, then
     // eases back in after ~5–9 s of no input.
@@ -1736,7 +1740,10 @@
     function slide(dx, dy) {
       if (focus) { mx3 = tx; my3 = ty; mz3 = tz; focus = null; }
       const k = (4.4 / zoom) / F;
-      mx3 -= (cy * dx + sy * sp * dy) * k; my3 -= cp * dy * k; mz3 -= (sy * dx - cy * sp * dy) * k;
+      // Move both the goal and the live target, so the view tracks the
+      // fingers directly instead of easing behind them.
+      const ddx = -(cy * dx + sy * sp * dy) * k, ddy = -cp * dy * k, ddz = -(sy * dx - cy * sp * dy) * k;
+      mx3 += ddx; my3 += ddy; mz3 += ddz; tx += ddx; ty += ddy; tz += ddz;
     }
     const vp = V.map(() => [0, 0, 0, 0]);
 
@@ -1844,9 +1851,29 @@
         dragX = x; dragY = y;
       },
       pinch(r, x, y, twist = 0, mx = 0, my = 0) {
-        touchedAt = performance.now();
-        zoomAt(r, x, y);
-        if (mx || my) slide(mx, my);
+        const now = performance.now();
+        touchedAt = now;
+        if (gest !== press.at) { gest = press.at; gZoom = 1; gMove = 0; gMode = 0; gX = x; gY = y; gT = now; vsx = vsy = 0; }
+        // Net travel from where the gesture began: touchscreens report each
+        // finger separately, so the midpoint wobbles per event — summing
+        // that wobble made pinches look like drags and dropped the lock.
+        gZoom *= r; gMove = Math.hypot(x - gX, y - gY);
+        const travel = 22 * DPR;
+        if (!gMode) {
+          if (gMove > travel) gMode = 2;
+          else if (Math.abs(Math.log(gZoom)) > 0.1) {
+            gMode = 1;
+            // Zooming in locks onto the process at the gesture's start, once.
+            if (gZoom > 1) { const n = pick(gX, gY, Math.min(W, H) * 0.22); if (n) focus = n; }
+          }
+        } else if (gMode === 1 && gMove > travel * 3) gMode = 2;   // a zoom that turns into a drag roams
+        zoomT = clamp(zoomT * r, 0.6, 14); zoom = zoomT;            // pinch zoom is direct, not eased
+        if (gMode !== 1 && (mx || my)) {
+          slide(mx, my);
+          const dt = Math.max(8, now - gT) / 1000;
+          vsx = clamp(lerp(vsx, mx / dt, 0.5), -1600, 1600); vsy = clamp(lerp(vsy, my / dt, 0.5), -1600, 1600);
+        }
+        gT = now;
         yaw += twist;
       },
       wheel(r, x, y) { touchedAt = performance.now(); zoomAt(r, x, y); },
@@ -1874,6 +1901,12 @@
         }
         else if (flingYaw || flingPitch) { vyaw = flingYaw; vpitch = flingPitch; flingYaw = flingPitch = 0; }
         if (!press.on) { yaw += vyaw * dt; pitch = clamp(pitch + vpitch * dt, -1.3, 1.3); }
+        // Two-finger roam coasts briefly after release (not if you paused first).
+        if (vsx || vsy) {
+          if (press.on) { const k = Math.exp(-dt * 10); vsx *= k; vsy *= k; }
+          else { slide(vsx * dt, vsy * dt); const k = Math.exp(-dt * 5.5); vsx *= k; vsy *= k; }
+          if (Math.abs(vsx) + Math.abs(vsy) < 2) vsx = vsy = 0;
+        }
         vyaw = lerp(vyaw, 0.05 / zoom * ak, 1 - Math.exp(-dt * 1.2)); vpitch *= Math.exp(-dt * 2.5);
         ca = Math.cos(rot); sa = Math.sin(rot); cb = Math.cos(rot * 0.62); sb = Math.sin(rot * 0.62);
         cy = Math.cos(yaw); sy = Math.sin(yaw); cp = Math.cos(pitch); sp = Math.sin(pitch);
