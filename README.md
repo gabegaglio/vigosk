@@ -39,7 +39,7 @@ curl -fsSL https://raw.githubusercontent.com/gabegaglio/vigosk/main/install.sh |
 
 Installs to `~/.local/share/vigosk` and drops a launcher at `~/.local/bin/vigosk`. Run with `sudo` to install system-wide under `/usr/local`. **System-wide is required if this machine will be a multi-node hub.**
 
-> **Multi-node needs vigosk 0.2.0+.** Until the 0.2.0 release is published, install from the main branch:
+> **Multi-node needs vigosk 0.2.0+.** To install the main branch system-wide, run
 > `curl -fsSL https://raw.githubusercontent.com/gabegaglio/vigosk/main/install.sh | sudo VIGOSK_VERSION=main sh`
 
 Then:
@@ -48,16 +48,23 @@ Then:
 vigosk
 ```
 
-The terminal switches to the alternate screen buffer (like `btop`), the metrics server starts on `127.0.0.1:8765`, and your browser opens the dashboard (`--kiosk` for fullscreen Chromium). Exit with `Esc` → `QUIT` (or kill the terminal) — the alt-screen restores cleanly.
+The launcher starts the metrics server on `127.0.0.1:8765` and opens your default browser. Use `vigosk --kiosk` for fullscreen Chromium. Press `Ctrl+C` in the launcher terminal to stop the server.
 
 ### Make it yours with Claude
 
-vigosk is built to be tailored. Open the install directory (or this repo) in
-[Claude Code](https://claude.com/claude-code) or another AI coding assistant
-and ask it to *"make vigosk fit my system"*. It will follow
-[AGENTS.md](./AGENTS.md): look at your machine (Proxmox guests, Docker, screen
-size), ask a few questions (theme, layout, weather, what to watch), then set
-everything up through the config API and verify it. A few things to try:
+Open the folder containing `metrics.py` in [Claude Code](https://claude.com/claude-code)
+or another coding assistant. That's usually `~/.local/share/vigosk`,
+`/usr/local/share/vigosk` for a system install, or the repo root. Ask it to
+*"make vigosk fit my system"*.
+
+[AGENTS.md](./AGENTS.md) walks the assistant through checking your machine
+and display, confirming what to monitor, and verifying the result. The config
+API handles ping targets, the watch list, weather and the threat feed.
+Theme, layout and ambient rotation live in the kiosk browser. If the
+assistant can't access that screen, it can give you the URL and keys to use.
+Fleet pairing has its own [setup guide](docs/MULTINODE.md).
+
+#### Example requests
 
 - *"Watch all my Proxmox containers and VMs."*
 - *"Set it up for my 1280×400 touch strip and start on the ambient layout."*
@@ -67,9 +74,9 @@ everything up through the config API and verify it. A few things to try:
 ### Requirements
 
 - Linux (X session for kiosk mode; headless works in `--server-only` mode)
-- `python3` (3.8+) and `python3-psutil` (the installer adds it)
-- `chromium` or `chromium-browser` or `google-chrome` (optional — only needed for kiosk mode)
-- `curl`, `tar` (only for installation)
+- Python 3.10+ and `psutil` (the installer tries to add it)
+- Chromium or Chrome for kiosk mode
+- `curl` for the installer and launcher, `tar` for installation, `ping` for network and watch-list probes
 - Multi-node hub only: `systemd` and `openssl`
 
 ---
@@ -97,25 +104,27 @@ vigosk node add|list|remove|rekey     pair and manage other machines
 | Variable          | Purpose                                              |
 | ----------------- | ---------------------------------------------------- |
 | `VIGOSK_HOME`     | Override install location (where `metrics.py` lives) |
-| `VIGOSK_BROWSER`  | Browser binary to launch (default: chromium)         |
+| `VIGOSK_BROWSER`  | Browser binary for the launcher (otherwise the default browser, or auto-detected Chromium/Chrome in kiosk mode)         |
 | `VIGOSK_HOST`     | Bind address — same as `--host`                      |
 | `VIGOSK_PORT`     | Bind port — same as `--port`                         |
-| `VIGOSK_CONFIG`   | Path to the runtime config JSON (ping targets, container watch list, weather). Defaults next to `metrics.py`, else `~/.config/vigosk/config.json` |
+| `VIGOSK_CONFIG` | Override the runtime JSON path. The server defaults to `vigosk-config.json` beside `metrics.py` if that directory is writable, otherwise `${XDG_CONFIG_HOME:-$HOME/.config}/vigosk/config.json` |
+| `VIGOSK_F2B_LOG` | Local ban log for the live threat feed (default `/var/log/fail2ban.log`) |
+| `VIGOSK_CACHE` | DB-IP cache directory (default `/var/cache/vigosk` as root, otherwise `${XDG_CACHE_HOME:-$HOME/.cache}/vigosk`) |
 | `VIGOSK_ALLOWED_HOSTS` | Comma-separated hostnames allowed to use the dashboard API besides IPs and `localhost` — needed when you view it through a reverse proxy by name (see [OPTIONAL.md](./OPTIONAL.md)) |
 | `VIGOSK_HUB_SOCKET` | Multi-node hub control socket (default `/run/vigosk-hub/hub.sock`) |
 | `PING_EXT`        | Default external ping target (default: `1.1.1.1`); the Settings → NETWORK field overrides it at runtime |
 | `PING_DNS`        | Default DNS-test ping target (default: `google.com`) |
 | `WAN_IFACE`       | WAN interface for net stats (auto-detected if unset) |
-| `LAN_IFACES`      | LAN interfaces for net stats (auto-detected if unset)|
+| `LAN_IFACES`      | Comma-separated LAN interfaces for net stats (auto-detected if unset)|
 
 ### Runtime settings (Kiosk Settings → `S`)
 
-Some settings are editable live from the kiosk UI and persisted server-side (the work happens in `metrics.py`), so they survive restarts:
+The dashboard shares these settings across screens. For scripted changes, [read and edit the full config](./AGENTS.md#23-apply-runtime-config) before posting it back. Omitted fields reset to their defaults.
 
-- **NETWORK** — gateway, external and DNS-test ping targets. Blank gateway = auto-detect the default route; every field accepts an IP or hostname and is validated before saving.
-- **CONTAINERS** — a watch list of `name → host` targets pinged for up/down health (up = green, down = red, pending = neutral). The probe **interval** (default 5 s) and a **max-per-cycle** cap (default 8) are configurable; when the list is longer than the cap the pings stagger across cycles so the host isn't flooded. The CONTAINERS widget autohides until at least one target is configured. **On Proxmox, name each entry exactly like its container / VM** (e.g. `pihole`): vigosk then knows which machine runs it (across all paired nodes), shows STOPPED / NO REPLY accurately, and follows it when you migrate it to another node. Tap **SVC** in a hub footer for the per-machine view.
-- **WEATHER** — current conditions for the HUB layouts, from the keyless [Open-Meteo](https://open-meteo.com) API. **Off by default** (a fresh install makes no outbound request); set latitude / longitude, °C / °F and a label to turn it on. The fetch is done server-side against one fixed HTTPS host, so the page never talks to a third party.
-- **THREAT FEED** (`"threats": {"enabled": true}` in the config, or tap **SIMULATED** on the AMBIENT → THREATS scene) — real attack origins for the threat map. **Off by default.** When on, `metrics.py` polls [blocklist.de](https://www.blocklist.de)'s keyless "reported in the last few minutes" lists (ssh / mail / web / bots) every 3 minutes, geolocates each IP to a country with the free [DB-IP Lite](https://db-ip.com/db/download/ip-to-country-lite) database (CC BY 4.0, downloaded monthly into `/var/cache/vigosk` or `~/.cache/vigosk`), and tails the local `fail2ban` log so bans on *this* machine land on "home" (your weather location). The page only ever receives a country-level position and a /24-masked address. The collector is lazy: it starts when the scene is opened and parks a few minutes after it's closed.
+- **NETWORK** — use IPv4 addresses or hostnames. A blank gateway follows the default route. External and DNS-test pings run by default.
+- **CONTAINERS** — watch up to 128 hosts by ping. By default vigosk checks up to eight per cycle, waits five seconds and moves through the list in turn. The widget hides when empty. On Proxmox, match each target's name to the guest (e.g. `webapp`). With guest inventory available, tap **SVC** on a hub layout to see STOPPED or NO REPLY by machine. If a guest migrates, its node updates automatically. Update its target if the IP changes.
+- **WEATHER** — opt in to send latitude and longitude to [Open-Meteo](https://open-meteo.com) from the server. Choose °C or °F and an optional label for the hub layouts.
+- **THREAT FEED** — tap **SIMULATED · ENABLE LIVE** in AMBIENT → THREATS or set `threats.enabled` to `true`. While active, the server polls [blocklist.de](https://www.blocklist.de) every three minutes, maps IPv4 origins to countries with [DB-IP Lite](https://db-ip.com/db/download/ip-to-country-lite) (CC BY 4.0) and reads local fail2ban bans when available. The collector starts on demand and parks after about three minutes without requests. Attacker addresses have the last octet masked. The map can show HOME using stored weather coordinates rounded to 0.1° even when weather is off. Clear both coordinates to remove HOME.
 
 ---
 
@@ -127,13 +136,13 @@ Some settings are editable live from the kiosk UI and persisted server-side (the
 | `S`       | settings                                                        |
 | `W`       | widgets                                                         |
 | `L`       | layouts                                                         |
-| `G`       | toggle line / braille graph mode                                |
+| `G`       | open the graph style picker                                     |
 | `T`       | theme picker                                                    |
 | `A` · `D` | previous / next theme                                           |
 | `1` – `9` | default · gauges · heatmap · flowstrip · minimal · hub · hub·cards · fleet · hub·fleet |
 | `0`       | ambient scenes                                                  |
 | `← →`     | AMBIENT: previous / next scene                                  |
-| `R`       | AMBIENT: auto-rotate scenes every 5 minutes                     |
+| `R`       | AMBIENT: toggle auto-rotation (default interval 5 min)           |
 | `V`       | FLEET layout: cycle auto / columns / list view                  |
 | `↑ ↓ ← →` | navigate menu actions                                           |
 | `Enter`   | activate focused action                                         |
@@ -216,9 +225,9 @@ Process scenes read `/api/procs` (per-name groups from the same process sampler 
 
 ![ambient — TESSERACT: every process in a 4D hypercube](docs/screenshots/ambient-tesseract.png)
 
-Pick **↻ AUTO** in the dock (or press `R`) to rotate scenes; the chip next to it sets the interval (1–60 min). Open a scene directly with `?layout=ambient&scene=threats`.
+Pick **↻ AUTO** in the dock (or press `R`) to rotate through all scenes. Tap the interval chip to choose 1, 2, 5, 10, 15, 30 or 60 minutes. Open a scene directly with `?layout=ambient&scene=threats`. The layout is saved. To save the scene for future visits without the query, select it in the dock.
 
-Each layout has its own widget config (slots on/off, order). Reset a layout to defaults via the `↻` on its swatch in the picker (`L`), or via the Widgets modal (`W`) for the active layout.
+Default, gauges, heatmap and flowstrip each have their own widget settings (`W`). Reset them with the `↻` on the layout swatch (`L`) or in the Widgets modal.
 
 ## Themes
 
@@ -228,7 +237,7 @@ Ten terminal-friendly themes (cyberpunk, wireframe, e-ink, amber, matrix, solari
 
 ## Graph modes
 
-`G` toggles between two rendering styles:
+Press `G` to pick a graph style. The browser remembers your choice in `kiosk.graphStyle`.
 
 - **line** — anti-aliased SVG line graphs.
 - **braille** — text-cell-aligned braille-character graphs, like `btop`'s default.
@@ -272,14 +281,14 @@ Multi-node adds two optional pieces: `fleet.py` (the hub, a separate unprivilege
 
 ## Running as a real kiosk (panel boot)
 
-`vigosk` works fine as a CLI from your normal session, but the original use case is a dedicated panel that boots straight into the dashboard. The included `kiosk.sh` is designed to be launched from `~/.xinitrc` on `tty1`:
+`vigosk` works fine as a CLI from your normal session, but the original use case is a dedicated panel that boots straight into the dashboard. The included `kiosk.sh` is an example for `~/.xinitrc` on `tty1`. It launches Chromium separately from the server and assumes a 1280×400 screen, a root session and local DevTools. Before using it, adapt the URL, size, log and profile paths to your panel. Run Chromium as a regular user with `--no-sandbox` removed and omit the remote debugging flags unless needed.
 
 ```sh
 # ~/.xinitrc
 exec /usr/local/share/vigosk/kiosk.sh
 ```
 
-And `vigosk-metrics.service` keeps the server up across reboots:
+The installer leaves server startup to you. To run the server across reboots, save this example as `/etc/systemd/system/vigosk-metrics.service` and adjust the path for your install.
 
 ```ini
 [Unit]
@@ -295,6 +304,8 @@ RestartSec=3
 [Install]
 WantedBy=multi-user.target
 ```
+
+Run `sudo systemctl daemon-reload` and `sudo systemctl enable --now vigosk-metrics` with the launcher stopped so the port is free.
 
 To turn the panel into a multi-node hub, run `sudo vigosk hub enable` — see [docs/MULTINODE.md](docs/MULTINODE.md).
 

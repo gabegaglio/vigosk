@@ -15,6 +15,15 @@ unclutter -idle 1 -root &
 openbox-session &
 sleep 1
 
+# Optional: let local tools reload/inspect the kiosk over the DevTools
+# protocol (127.0.0.1:9222), e.g. to push a new build without touching
+# the screen. Off by default — while it's on, any process on this
+# machine can drive the browser. Enable with VIGOSK_KIOSK_DEVTOOLS=1.
+DEVTOOLS_FLAGS=""
+if [ "${VIGOSK_KIOSK_DEVTOOLS:-0}" = "1" ]; then
+  DEVTOOLS_FLAGS="--remote-debugging-port=9222 --remote-debugging-address=127.0.0.1"
+fi
+
 # --no-sandbox is required because chromium runs as root here.
 # --user-data-dir keeps the kiosk profile out of /root/.config and survives reboots.
 exec chromium \
@@ -32,7 +41,5 @@ exec chromium \
   --window-size=1280,400 \
   --window-position=0,0 \
   --user-data-dir=/var/lib/screen-chromium \
-  --remote-debugging-port=9222 \
-  --remote-debugging-address=127.0.0.1 \
-  --remote-allow-origins=* \
+  $DEVTOOLS_FLAGS \
   http://127.0.0.1:8765

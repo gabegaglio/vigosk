@@ -6,11 +6,17 @@
 // One canvas, several scenes. Each scene is a plain object:
 //   init(w, h)            build geometry for the current size
 //   frame(ctx, dt, t)     draw one frame (dt seconds, t = clock seconds)
-//   stir(x, y, vx, vy)    pointer moved through the scene (px, px/s)
+//   stir(x, y, vx, vy, down)  pointer moved (canvas px, px/s); `down`
+//                         is false for mouse hover, true while dragging
 //   tap(x, y)             short tap / click
-//   hud()                 refresh the DOM overlay (called ~1 Hz)
-//   enter() / leave()     optional lifecycle hooks
-//   trails                true ⇒ the canvas is faded, not cleared
+//   pinch(r, x, y) / wheel(r, x, y)  optional zoom by ratio r
+//   reset()               optional, for a RESET VIEW button in the HUD
+//   hud()                 HTML for the overlay (called ~1 Hz; esc() any
+//                         server strings)
+//   enter() / leave()     optional lifecycle hooks (start/stop polling)
+//   palette()             optional, rebuild cached art on theme change
+//   trails                informational: the scene fades its own canvas
+//                         instead of clearing it — each frame() owns that
 // The loop only runs while data-layout="ambient" and the tab is
 // visible, so the other layouts pay nothing for this file.
 // Scenes read live numbers from the same /api/stats tick as every

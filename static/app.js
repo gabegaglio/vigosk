@@ -1216,6 +1216,7 @@ let _kioskConfig = {
   ping: { gw: "", ext: "1.1.1.1", dns: "google.com" },
   containers: { interval_s: 5, max_per_cycle: 8, targets: [] },
   weather: { enabled: false, lat: null, lon: null, unit: "c", label: "" },
+  threats: { enabled: false },
 };
 // Working copy for the containers editor (committed on SAVE).
 let _ctrDraft = { interval_s: 5, max_per_cycle: 8, targets: [] };
@@ -1251,6 +1252,7 @@ function _applyConfig(cfg) {
       targets: Array.isArray(cfg.containers.targets) ? cfg.containers.targets : [],
     };
   }
+  if (cfg.threats) _kioskConfig.threats = { enabled: !!cfg.threats.enabled };
   if (cfg.weather) {
     _kioskConfig.weather = {
       enabled: !!cfg.weather.enabled,
@@ -1274,13 +1276,18 @@ async function saveKioskConfig(patch) {
     ping: { ..._kioskConfig.ping, ...(patch.ping || {}) },
     containers: { ..._kioskConfig.containers, ...(patch.containers || {}) },
     weather: { ..._kioskConfig.weather, ...(patch.weather || {}) },
+    // POST replaces the whole config — carry every section, or saving
+    // one panel would silently reset the others (e.g. the threat feed).
+    threats: { ..._kioskConfig.threats, ...(patch.threats || {}) },
   };
   const r = await fetch("api/config", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  _applyConfig(await r.json());
+  const out = await r.json();
+  if (!r.ok) throw new Error((out && out.error) || "config save failed");
+  _applyConfig(out);
   return _kioskConfig;
 }
 

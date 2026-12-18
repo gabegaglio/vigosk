@@ -1,175 +1,189 @@
 # AGENTS.md — tailoring vigosk with an AI assistant
 
-vigosk is meant to be **molded to whoever runs it**: their machines, their
-containers, their screen. The fastest way to do that is to open this repo (or
-the installed copy) in an AI coding assistant such as
-[Claude Code](https://claude.com/claude-code) and say something like:
-
-> *"Make vigosk fit my system."*
-
-This file tells the assistant how to do that well. Humans can follow it too.
-
----
+Open the repo or installed copy in [Claude Code](https://claude.com/claude-code)
+or another coding assistant and ask it to *"Make vigosk fit my system."*
+Humans can follow this playbook too.
 
 ## 1. What vigosk is (30-second map)
 
 | Piece | File(s) | Notes |
 | ----- | ------- | ----- |
-| Metrics server + dashboard host | `metrics.py` | stdlib HTTP server on `127.0.0.1:8765`; samplers write a shared dict; serves `index.html` + an allowlist of `static/*` files |
-| Dashboard UI | `index.html`, `static/app.js` (default layout + refresh loop), `static/layouts.js` (all other layouts, key router, widgets), `static/fleet.js` | plain JS, no build step |
-| Ambient scenes | `static/ambient.js`, `static/ambient.css`, `static/ambient-map.js` | canvas scenes on the AMBIENT layout (key `0`) |
-| Themes | `static/themes.css` (+ `:root` in `static/style.css`) | every colour is a CSS variable |
-| Threat feed (opt-in) | `threats.py`, `assets/country-centroids.json` | blocklist.de + DB-IP Lite + local fail2ban |
-| Multi-node | `fleet.py` (hub), `agent/` (agent) | see `docs/MULTINODE.md` |
-| CLI / install | `bin/vigosk`, `install.sh`, `kiosk.sh` | |
+| Server | `metrics.py` | Python + psutil, background samplers, HTTP on `127.0.0.1:8765` by default, serves `index.html` and allowlisted static files |
+| Dashboard | `static/app.js`, `static/layouts.js`, `static/fleet.js` | default layout + refresh, layout picker + keys + widgets, fleet views |
+| Ambient | `static/ambient.js`, `static/ambient.css`, `static/ambient-map.js` | canvas scenes and map data (key `0`) |
+| Themes | `static/style.css`, `static/themes.css` | base variables and overrides |
+| Threat feed | `threats.py`, `assets/country-centroids.json` | opt-in, with local fail2ban bans if readable |
+| Multi-node | `fleet.py`, `agent/vigosk_agent.py` | hub and agent — see `docs/MULTINODE.md` |
+| Launch | `install.sh`, `bin/vigosk`, `kiosk.sh` | installer, CLI, separate X kiosk example |
 
-HTTP API (all `GET` unless noted): `/api/stats` (fast snapshot), `/api/procs`
-(per-name process groups; `?all=1` adds up to 400 individual processes),
-`/api/fleet`, `/api/services`, `/api/threats`, `/api/config` (`GET` + `POST`).
+GET `/api/stats` for a snapshot, `/api/procs` for up to 48 process groups
+(`?all=1` adds up to 400 individual processes), `/api/fleet` for nodes
+(`?hist=1` adds history), `/api/services` for guest inventories and
+`/api/threats` for the map (`?since=<seq>` for updates, starts the collector
+if enabled). `/api/config` accepts GET and POST.
 
 ## 2. The tailoring playbook
 
-Work through these in order. **Discover first, then ask, then change.** Keep
-the user in the loop for anything that sends data off the machine.
+**Discover first, then ask, then change.** Prefer settings over source edits.
+Explain outbound traffic before enabling it.
 
 ### 2.1 Discover the system (read-only)
 
-Run what applies and note the results:
+Run what applies. Identify the running copy, account and port first.
 
 ```bash
 hostnamectl; uname -a; nproc; free -h; df -h
-pveversion 2>/dev/null && pct list && qm list          # Proxmox guests
-docker ps --format '{{.Names}}\t{{.Status}}' 2>/dev/null
-systemctl list-units --type=service --state=running --no-pager | head -40
-ip -br addr                                            # interfaces / LAN
-command -v intel_gpu_top nvidia-smi fail2ban-client 2>/dev/null
-systemctl status vigosk-metrics --no-pager 2>/dev/null # installed as a service?
-curl -s 127.0.0.1:8765/api/config                      # current runtime config
-DISPLAY=:0 xrandr 2>/dev/null | grep '*'               # kiosk screen size, if any
+ip -br addr; ip route
+command -v ping intel_gpu_top nvidia-smi fail2ban-client
+pct list; qm list                              # Proxmox
+pvesh get /cluster/resources --type vm         # whole cluster
+docker ps --format '{{.Names}}\t{{.Status}}'
+xrandr --current | grep '\*'                   # in the kiosk X session
+ps -eo user,args | grep '[m]etrics.py'
+systemctl status vigosk-metrics --no-pager     # optional panel service
+base=http://127.0.0.1:8765                     # adjust throughout
+curl -fsS "$base/api/config"
 ```
 
-On Proxmox clusters, repeat `pct list` / `qm list` on the other nodes (or use
-`pvesh get /cluster/resources --type vm`).
+If no server is running, check Python 3.10+, psutil and `ping`. After
+confirming probes and checking any saved settings, run the installed
+`vigosk --server-only` or start the checkout with `python3 metrics.py`.
+Keep the unauthenticated API on loopback. Check the server's `VIGOSK_HOST`,
+`VIGOSK_PORT`, `WAN_IFACE` and comma-separated `LAN_IFACES` overrides.
+For a named reverse proxy see `VIGOSK_ALLOWED_HOSTS` in `OPTIONAL.md`.
 
-### 2.2 Ask the user (short interview)
+### 2.2 Ask only what discovery couldn't answer
 
-Only ask what discovery couldn't answer:
-
-1. **Screen** — size/orientation of the display (e.g. 1280×400 strip,
-   1080p TV, portrait tablet) and whether it's touch.
-2. **Look** — preferred theme (`T` cycles all ten) and default layout
-   (`1`–`9`, `0` = ambient). For ambient: which scenes, and auto-rotate
-   interval.
-3. **What to watch** — confirm the list of hosts/guests to ping (see 2.3).
-   Skip retired/stopped-on-purpose guests unless they want them.
-4. **Weather** — city or lat/lon, °C/°F (opt-in, Open-Meteo, keyless).
-5. **Threat map** — enable the live feed? (opt-in; outbound to blocklist.de and
-   db-ip.com). Otherwise the scene runs a labelled simulation.
-6. **Other machines** — add them to the fleet view? (see `docs/MULTINODE.md`).
+1. **Screen** — resolution, orientation and touch?
+2. **Look** — theme (`T` opens the picker, `A`/`D` cycle), layout (`L`),
+   ambient scene and rotation interval?
+3. **Probes** — which reachable hosts and guests? Skip templates and intentionally
+   stopped guests unless requested. By default vigosk pings the gateway,
+   `1.1.1.1` and `google.com` (`PING_EXT` and `PING_DNS` set the latter defaults).
+4. **Weather** — send coordinates to Open-Meteo? Confirm location and °C/°F.
+5. **Threat map** — simulated, or live via blocklist.de and DB-IP Lite?
+6. **Other machines** — pair agents for full metrics? Follow `docs/MULTINODE.md`.
 
 ### 2.3 Apply runtime config
 
-Runtime settings live in a JSON file (next to `metrics.py` if writable, else
-`~/.config/vigosk/config.json`, or `$VIGOSK_CONFIG`). Prefer the API — it
-validates and applies instantly without a restart:
+The server reads `VIGOSK_CONFIG` first, else `vigosk-config.json` beside
+`metrics.py` if that directory is writable, else
+`${XDG_CONFIG_HOME:-$HOME/.config}/vigosk/config.json` for its account.
+It loads the file at startup. Use the API for live changes.
+
+**POST replaces the whole config.** Omitted fields revert to defaults and
+unknown keys disappear. Keep a private backup, edit a copy and send the
+complete JSON (64 KiB max). Stop if the GET fails.
 
 ```bash
-curl -s 127.0.0.1:8765/api/config > /tmp/vigosk.json   # edit, then:
-curl -s -X POST -H 'Content-Type: application/json' \
-     --data @/tmp/vigosk.json 127.0.0.1:8765/api/config
+work=$(mktemp -d) && curl -fsS "$base/api/config" -o "$work/before.json" &&
+  cp "$work/before.json" "$work/next.json"
+# Edit next.json, then check and submit it
+python3 -m json.tool "$work/next.json" >/dev/null &&
+  curl -fsS -H 'Content-Type: application/json' \
+    --data-binary @"$work/next.json" "$base/api/config"
 ```
 
-Schema (everything optional; unknown keys are dropped, bad values clamped):
+This example keeps weather and the live threat feed off.
 
 ```json
 {
-  "ping":       { "gw": "", "ext": "1.1.1.1", "dns": "example.com" },
-  "containers": { "interval_s": 5, "max_per_cycle": 12,
-                  "targets": [ { "name": "web",   "host": "192.0.2.10" },
-                               { "name": "media", "host": "192.0.2.20" } ] },
-  "weather":    { "enabled": true, "lat": 40.71, "lon": -74.0, "unit": "f", "label": "Home" },
-  "threats":    { "enabled": false }
+  "ping": {"gw": "", "ext": "1.1.1.1", "dns": "google.com"},
+  "containers": {"interval_s": 5, "max_per_cycle": 8,
+                 "targets": [{"name": "webapp", "host": "192.0.2.10"}]},
+  "weather": {"enabled": false, "lat": null, "lon": null, "unit": "c", "label": ""},
+  "threats": {"enabled": false}
 }
 ```
 
-Rules for the watch list (`containers.targets`):
-
-- **On Proxmox, name each entry exactly like the guest** (`pct list` /
-  `qm list` name). vigosk then knows which node runs it, shows STOPPED instead
-  of a ping failure, and follows migrations.
-- Use the guest's real reachable IP (from `pct config <id>` / `qm config <id>`
-  or `docker inspect`). Verify with `ping -c1 -W1 <ip>` before adding.
-- Set `max_per_cycle` ≥ the number of targets if they should all refresh every
-  interval.
+- Use IPv4 or DNS names. Empty `gw` auto-detects. Invalid ping targets fall
+  back to defaults. Check `pct config <id>`, `qm config <id>`, DHCP or
+  `docker inspect`. Test from the dashboard host with `ping -c 1 -W 1 <address>`.
+  ICMP can be blocked.
+- The watch list keeps the first 128 valid distinct hosts. Names trim to
+  32 characters and default to the host. Use unique Proxmox guest names
+  (case-insensitive) so SVC can show STOPPED or NO REPLY when inventory is
+  available. Check for names in `/api/services` — reading guest configs can
+  require extra permissions. Migration updates node attribution only. Recheck the IP.
+- Interval clamps to 1–600 seconds, cap to 1–64 per cycle. Larger lists rotate.
+- Use JSON booleans. Weather requires latitude ±90 and longitude ±180
+  (rounded to four decimals). Invalid coordinates become null and disable
+  weather. Use `f` for Fahrenheit, otherwise Celsius. Labels trim to 48 characters.
+  Clear both coordinates to remove HOME from the map.
 
 ### 2.4 Defaults on the screen itself
 
-Per-screen choices live in the browser's `localStorage` (keys `kiosk.layout`,
-`kiosk.theme`, `kiosk.ambient.scene`, `kiosk.ambient.auto`,
-`kiosk.ambient.autoMin`). To set them without touching the screen:
+Use the kiosk's browser profile and exact origin. Save the previous values
+before changing `localStorage`. Set keys there and reload, or use the UI.
 
-- open the kiosk URL with `?layout=<name>` (and `&scene=<id>` for ambient) —
-  `default gauges heatmap flowstrip minimal hub hubcards fleet hubfleet ambient`;
-  scenes `neural threats flow signal tesseract sonar cipher`;
-- or, if Chromium runs with `--remote-debugging-port`, drive it via the
-  DevTools protocol (`Page.reload`, `Runtime.evaluate`).
+- `kiosk.layout` (keys `1`–`9`, `0` in order) —
+  `default gauges heatmap flowstrip minimal hub hubcards fleet hubfleet ambient`.
+- `kiosk.theme` — see `THEMES` in `static/app.js` (e-ink is `eink`).
+  `kiosk.tempUnit` (`C`/`F`) controls hardware temperatures separately.
+- `kiosk.ambient.scene` — `neural threats flow signal tesseract sonar cipher`.
+  `←`/`→` or the dock save a choice. `?layout=ambient&scene=sonar` saves
+  the layout but only overrides the scene on load. Remove query overrides
+  when testing saved defaults.
+- `R` toggles rotation through all scenes (`kiosk.ambient.auto`, `"1"` on, `"0"` off).
+  The interval chip sets `kiosk.ambient.autoMin` (1, 2, 5, 10, 15, 30 or 60,
+  default 5). Rotating a subset requires a code change.
 
-Kiosk window size, URL and flags are in `kiosk.sh` (`--window-size`, `--kiosk`).
+`vigosk --kiosk` uses `${TMPDIR:-/tmp}/vigosk-kiosk-profile`, which can be
+cleared at reboot. The separate `kiosk.sh` runs Chromium with `--kiosk`,
+`--window-size=1280,400`, a fixed URL and a persistent profile. Adjust
+`--window-size` to the panel. Starting it with `VIGOSK_KIOSK_DEVTOOLS=1` opens
+local DevTools on `127.0.0.1:9222` (off by default) so you can apply changes
+without touching the screen (`Runtime.evaluate`, then `Page.reload`).
+Without browser access, give the user the exact URL and keystrokes.
 
 ### 2.5 Verify
 
-```bash
-curl -s 127.0.0.1:8765/api/stats | head -c 300
-curl -s 127.0.0.1:8765/api/config
-```
-
-…and look at the screen (or a headless Chromium screenshot at the panel's
-resolution). Report what changed and how to undo it.
+Compare the sanitized POST reply with `curl -fsS "$base/api/config"`.
+Check the saved file too — a write failure is logged even when POST returns
+200. Allow a sampling cycle, then inspect `curl -fsS "$base/api/stats"`
+for `net.ping` and `containers.list`. Check the actual screen after reload
+or preview at its resolution. Report changes and how to undo them (POST
+`before.json` and restore the browser keys).
 
 ## 3. Changing the code
 
-Ground rules — these keep vigosk fast, safe and portable:
+- Only render the active layout. Stop scene polling when hidden.
+- Match the surrounding style. Read machine details from config or the API.
+- Use CSS variables and canvas `PAL`. Scale with `clamp()`/`vmin` or `U`/`DPR`.
+  Check `eink` and `wireframe`, 800×480, 1280×400 and 1080p.
+- Keep CSP tight (`connect-src 'self'`, no inline scripts or CDNs). Use
+  `textContent` or escape server data (`esc()` in `ambient.js`). Add assets
+  to `STATIC_FILES` in `metrics.py`. Keep outbound feeds server-side,
+  opt-in, fixed-host, size-capped and redirect-free.
 
-- **Only the visible layout does work.** Renderers bail unless their layout is
-  active (`currentLayout` in `layouts.js`); ambient scenes poll only while on
-  screen. Don't add always-on timers or fetches.
-- **Theme-aware everywhere.** Use CSS variables (`--bg --fg --dim --accent
-  --warn --crit --good …`); in canvas code read them via `PAL` in `ambient.js`.
-  Check a light theme (`eink`) and a monochrome one (`wireframe`).
-- **Any screen size.** Scale with `clamp()`/`vmin` in CSS and `U`/`DPR` in
-  canvas; test 800×480, a wide strip (e.g. 1280×400) and 1080p.
-- **Security.** Strict CSP: no inline scripts, no CDNs, `connect-src 'self'`.
-  Escape server strings before `innerHTML` (`esc()` in `ambient.js`). New
-  static files must be added to `STATIC_FILES` in `metrics.py`. Outbound
-  fetches belong server-side, fixed host, no redirects, size-capped, opt-in.
-- **Generic, not personal.** Never hard-code a hostname, IP, container name or
-  location from the machine you're on — read it from the API or config.
-- Match the surrounding style (comment density, naming). No build step.
+For an **ambient scene**, register `label`, `init(w,h)`, `frame(ctx,dt,t)`
+(times in seconds, clear or fade each frame yourself) and `hud()` (HTML,
+~1 Hz) in `SCENES` in `static/ambient.js`. Optional hooks include
+`enter()`, `leave()`, `stir(x,y,vx,vy,down)`, `tap(x,y)`, `pinch(factor,x,y)`,
+`wheel(factor,x,y)` and `reset()`. Add a README row.
 
-Adding an **ambient scene**: write an object `{ label, init(w,h), frame(ctx,dt,t),
-stir(x,y,vx,vy,down), tap(x,y), hud(), enter(), leave() }` in `ambient.js`
-(see the header comment), register it in `SCENES`, and add a row to the README
-table. Adding a **layout**: a container in `index.html`, CSS in
-`static/layouts.css`, a renderer chained onto `window.layoutOnTick` that checks
-`currentLayout`, and entries in `LAYOUTS` / `LAYOUT_LABELS` / `LAYOUT_CHIP`.
+For a **layout**, add markup to `index.html`, visibility rules to
+`static/layouts.css` and a `currentLayout`-guarded renderer chained onto
+`window.layoutOnTick`. Update `LAYOUTS`, `LAYOUT_LABELS`, `LAYOUT_CHIP` and
+the picker preview in `static/layouts.js`.
 
-Checks before you finish: `node --check static/*.js`,
-`python3 -m py_compile metrics.py threats.py fleet.py`, and a look at the
-result in a browser. Static files are re-read on every request; Python
-changes need `systemctl restart vigosk-metrics` (or re-run `vigosk`).
+```bash
+for f in static/*.js; do node --check "$f" || exit 1; done
+python3 -m py_compile metrics.py threats.py fleet.py agent/vigosk_agent.py
+```
+
+Reload for static edits (no build). Restart the affected process for Python
+changes. Check the result in a browser.
 
 ## 4. Privacy
 
-`vigosk-config.json` holds the user's hosts, IPs and location — it is
-git-ignored; keep it that way. Don't commit screenshots of a real system
-without anonymising host names, IPs and guest names. The threat feed only ever
-exposes country-level positions and /24-masked attacker addresses to the page.
+Keep `vigosk-config.json` ignored and machine details out of source and
+screenshots. Redact hosts, guests, IPs, users and locations. Threat origins
+use country centroids and /24-masked IPv4 addresses. Stored weather coordinates
+also supply HOME rounded to 0.1° even with weather disabled.
 
 ## 5. Example requests
 
-- "Make vigosk fit my homelab — watch all my Proxmox containers."
-- "Set it up for my 1280×400 touch strip and start on the ambient layout."
-- "Turn on weather for Lisbon in °C and the live threat map."
-- "Add my NAS and second node to the fleet view."
-- "Add an ambient scene that shows my Docker containers as …"
-- "Only rotate NEURAL, FLOW and CIPHER every 10 minutes."
+- "Watch my running Proxmox guests."
+- "Start my 1280×400 touch strip on SONAR."
+- "Show Lisbon weather in °C and rotate scenes every ten minutes."

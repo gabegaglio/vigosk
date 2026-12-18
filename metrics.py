@@ -54,7 +54,7 @@ STATIC_FILES: dict[str, tuple[Path, str]] = {
 #     127.0.0.1 and reads /api/* as "same origin". Rebinding always
 #     arrives with the attacker's hostname in the Host header, so /api/*
 #     only answers to IP-literal hosts, localhost, and any names listed
-#     in VIGOSK_ALLOWED_HOSTS (e.g. "dev1,dev1.lan" behind nginx).
+#     in VIGOSK_ALLOWED_HOSTS (e.g. "kiosk,kiosk.lan" behind nginx).
 #   • CSRF — POST /api/config additionally requires a JSON content type
 #     (which cross-site pages can't send without a CORS preflight we
 #     never grant) and a matching Origin when one is present.
@@ -351,14 +351,16 @@ def _load_config() -> None:
         print(f"[config] load failed: {e}", flush=True)
 
 
-def _save_config(cfg: dict) -> None:
+def _save_config(cfg: dict) -> bool:
     try:
         CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
         tmp = CONFIG_PATH.with_suffix(".json.tmp")
         tmp.write_text(json.dumps(cfg, indent=2))
         tmp.replace(CONFIG_PATH)
+        return True
     except Exception as e:
         print(f"[config] save failed: {e}", flush=True)
+        return False
 
 
 def _get_config() -> dict:
@@ -1666,7 +1668,10 @@ class Handler(BaseHTTPRequestHandler):
         clean = _sanitize_config(parsed)
         with _CONFIG_LOCK:
             _CONFIG = clean
-        _save_config(clean)
+        if not _save_config(clean):
+            # Applied for this run, but it won't survive a restart — say so.
+            self._send_json(500, {"error": "config applied but could not be saved to disk", **clean})
+            return
         # Echo back the sanitized config so the UI can reconcile (e.g. an
         # invalid host the user typed was dropped server-side).
         self._send_json(200, clean)

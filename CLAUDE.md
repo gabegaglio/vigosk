@@ -1,7 +1,7 @@
 # CLAUDE.md
 
-This repo's guide for AI assistants lives in AGENTS.md — read it first.
-When a user asks you to set up, tailor or "mold" vigosk to their machine,
-follow its playbook (discover → ask → configure → verify).
-
 @AGENTS.md
+
+For "make vigosk fit my system", follow the playbook above. Confirm which
+copy serves the dashboard and which browser drives the screen. Preserve
+existing settings, verify the result and explain how to undo the changes.

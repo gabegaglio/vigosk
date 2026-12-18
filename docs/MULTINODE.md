@@ -255,7 +255,7 @@ The **SVC** item in the hub layouts' footer counts the services on your
 watch-list (OPTIONS → CONTAINERS). On Proxmox each machine's agent also
 reports its containers and VMs, so vigosk knows **which machine runs each
 service**. Once services are spread over several machines the footer shows
-one count per machine (`dev1 8/9 · dev2 2/2`), and tapping it opens one
+one count per machine (`atlas 8/9 · nova 2/2`), and tapping it opens one
 column per machine:
 
 - your watched services with their ping time, or **STOPPED** (the container
