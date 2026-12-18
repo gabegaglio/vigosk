@@ -62,14 +62,45 @@
       crit: g("--crit", [240, 168, 160]), good: g("--good", [120, 255, 160]),
     };
     PAL.light = (PAL.bg[0] * 0.299 + PAL.bg[1] * 0.587 + PAL.bg[2] * 0.114) > 140;
-    // Monochrome themes (wireframe, e-ink) collapse accent/warn/good;
-    // give scenes a few hue-shifted variants so groups stay readable.
-    PAL.tints = [PAL.accent, PAL.warn, PAL.good, PAL.crit, mix(PAL.accent, PAL.fg, 0.5), mix(PAL.warn, PAL.accent, 0.5)];
+    PAL.ice = g("--accent-2", PAL.fg);
+    PAL.deep = g("--accent-3", PAL.accent);
+    PAL.tints = [PAL.accent, PAL.ice, PAL.good, PAL.warn, PAL.crit, PAL.fg];
     FONT = getComputedStyle(document.body).fontFamily || "monospace";
-    // Every sized scene rebuilds its cached art, not just the visible one.
-    if (typeof SCENES !== "undefined") for (const s of Object.values(SCENES)) if (s._sized && s.palette) s.palette();
+    halos.clear();
   }
   const glow = () => (PAL.light ? "source-over" : "lighter");
+
+  // Cache the light falloff once per tint. On paper this is a wash of ink.
+  const halos = new Map();
+  function halo(c, col, x, y, r, alpha) {
+    let img = halos.get(col);
+    if (!img) {
+      img = document.createElement("canvas"); img.width = img.height = 96;
+      const b = img.getContext("2d"), g = b.createRadialGradient(48, 48, 0, 48, 48, 48);
+      g.addColorStop(0, rgba(col, 1)); g.addColorStop(0.18, rgba(col, 0.55));
+      g.addColorStop(0.5, rgba(col, 0.15)); g.addColorStop(1, rgba(col, 0));
+      b.fillStyle = g; b.fillRect(0, 0, 96, 96);
+      halos.set(col, img);
+    }
+    c.globalAlpha = alpha * (PAL.light ? 0.48 : 1);
+    c.drawImage(img, x - r, y - r, 2 * r, 2 * r);
+    c.globalAlpha = 1;
+  }
+
+  function dot(c, x, y, r, col, alpha) {
+    c.fillStyle = rgba(col, alpha);
+    c.beginPath(); c.arc(x, y, r, 0, TAU); c.fill();
+  }
+
+  function clear(c) {
+    c.fillStyle = rgba(PAL.bg, 1); c.fillRect(0, 0, W, H);
+  }
+
+  function heading(name, badge = "") {
+    const index = ORDER.indexOf(sceneId) + 1;
+    return `<div class="amb-index">AMBIENT &nbsp; ${String(index).padStart(2, "0")} / ${String(ORDER.length).padStart(2, "0")}</div>
+      <div class="amb-title">${name} ${badge}</div>`;
+  }
 
   // Live stats from the shared /api/stats tick.
   let STATS = null;
@@ -86,6 +117,13 @@
     const base = Array.from({ length: 256 }, (_, i) => i).sort(() => Math.random() - 0.5);
     for (let i = 0; i < 512; i++) p[i] = base[i & 255];
     const F3 = 1 / 3, G3 = 1 / 6;
+    function corner(x, y, z, index) {
+      let t = 0.6 - x * x - y * y - z * z;
+      if (t <= 0) return 0;
+      t *= t;
+      const v = g[index % 12];
+      return t * t * (v[0] * x + v[1] * y + v[2] * z);
+    }
     return (x, y, z) => {
       const s = (x + y + z) * F3;
       const i = Math.floor(x + s), j = Math.floor(y + s), k = Math.floor(z + s);
@@ -101,22 +139,13 @@
         else if (x0 < z0) { i1 = 0; j1 = 1; k1 = 0; i2 = 0; j2 = 1; k2 = 1; }
         else { i1 = 0; j1 = 1; k1 = 0; i2 = 1; j2 = 1; k2 = 0; }
       }
-      const xs = [x0, x0 - i1 + G3, x0 - i2 + 2 * G3, x0 - 1 + 3 * G3];
-      const ys = [y0, y0 - j1 + G3, y0 - j2 + 2 * G3, y0 - 1 + 3 * G3];
-      const zs = [z0, z0 - k1 + G3, z0 - k2 + 2 * G3, z0 - 1 + 3 * G3];
       const ii = i & 255, jj = j & 255, kk = k & 255;
-      const gi = [
-        p[ii + p[jj + p[kk]]] % 12,
-        p[ii + i1 + p[jj + j1 + p[kk + k1]]] % 12,
-        p[ii + i2 + p[jj + j2 + p[kk + k2]]] % 12,
-        p[ii + 1 + p[jj + 1 + p[kk + 1]]] % 12,
-      ];
-      let n = 0;
-      for (let c = 0; c < 4; c++) {
-        let tt = 0.6 - xs[c] * xs[c] - ys[c] * ys[c] - zs[c] * zs[c];
-        if (tt > 0) { tt *= tt; const gg = g[gi[c]]; n += tt * tt * (gg[0] * xs[c] + gg[1] * ys[c] + gg[2] * zs[c]); }
-      }
-      return 32 * n;
+      return 32 * (
+        corner(x0, y0, z0, p[ii + p[jj + p[kk]]]) +
+        corner(x0 - i1 + G3, y0 - j1 + G3, z0 - k1 + G3, p[ii + i1 + p[jj + j1 + p[kk + k1]]]) +
+        corner(x0 - i2 + 2 * G3, y0 - j2 + 2 * G3, z0 - k2 + 2 * G3, p[ii + i2 + p[jj + j2 + p[kk + k2]]]) +
+        corner(x0 - 0.5, y0 - 0.5, z0 - 0.5, p[ii + 1 + p[jj + 1 + p[kk + 1]]])
+      );
     };
   })();
 
@@ -170,7 +199,8 @@
     }
   }
 
-  let W = 0, H = 0, DPR = 1;
+  // U scales line weights and halos with the short side.
+  let W = 0, H = 0, DPR = 1, U = 1;
   const tmp2 = [0, 0];
 
   // ══════════════════════════════════════════════════════════════
@@ -178,158 +208,197 @@
   // edges (rate follows CPU load); drag to push the nodes around.
   // ══════════════════════════════════════════════════════════════
   const neural = (() => {
-    let nodes = [], edges = [], adj = [], pulses = [], fluid, scale = 1, cx = 0, cy = 0, spawnAcc = 0, hover = -1;
-    // Side-view brain silhouette in unit space (x ∈ [-1,1], y down).
-    const ell = (x, y, ex, ey, rx, ry) => ((x - ex) / rx) ** 2 + ((y - ey) / ry) ** 2 <= 1;
-    const inBrain = (x, y) =>
-      (ell(x, y, 0.02, -0.1, 0.95, 0.6) && y < 0.3) ||
-      ell(x, y, 0.12, 0.2, 0.6, 0.24) ||                // temporal lobe
-      ell(x, y, -0.6, 0.36, 0.3, 0.19) ||               // cerebellum
-      (ell(x, y, -0.22, 0.52, 0.09, 0.28) && y > 0.2);  // brainstem
-    const lobeOf = (x, y) => {
-      if (y > 0.36 && x > -0.36 && x < -0.08) return 5;          // stem
-      if (x < -0.32 && y > 0.2) return 4;                         // cerebellum
-      if (y > 0.06 && x > -0.4) return 3;                         // temporal
-      if (x > 0.32) return 0;                                     // frontal
-      if (x < -0.42) return 2;                                    // occipital
-      return 1;                                                   // parietal
-    };
-
-    function build() {
-      nodes = []; edges = []; pulses = [];
-      const target = 300, minD = 0.052;
-      let tries = 0;
-      while (nodes.length < target && tries++ < 40000) {
-        const x = rand(-1, 1), y = rand(-0.72, 0.82);
-        if (!inBrain(x, y)) continue;
-        if (nodes.some((n) => (n.hx - x) ** 2 + (n.hy - y) ** 2 < minD * minD)) continue;
-        nodes.push({ hx: x, hy: y, x, y, vx: 0, vy: 0, lobe: lobeOf(x, y), flash: 0, deg: 0, ph: rand(0, TAU) });
+    const nodes = [], edges = [], pulses = [];
+    let backdrop, fluid, scale = 1, cx = 0, cy = 0, spawnAcc = 0;
+    let hover = -1, focus = 0, yaw = 0, tilt = 0, aimX = 0, aimY = 0;
+    // Sagittal outline, facing right. Seed the rim and folds first so
+    // even a sparse graph keeps the cleft above the cerebellum.
+    const cortex = [
+      [-0.96,0.08],[-0.97,-0.05],[-0.9,-0.23],[-0.8,-0.35],[-0.76,-0.35],[-0.7,-0.45],[-0.54,-0.54],
+      [-0.46,-0.55],[-0.34,-0.64],[-0.16,-0.68],[-0.09,-0.66],[0.03,-0.7],[0.22,-0.69],[0.28,-0.65],
+      [0.4,-0.65],[0.59,-0.57],[0.72,-0.44],[0.78,-0.43],[0.91,-0.27],[0.98,-0.09],[0.96,0.03],
+      [0.9,0.14],[0.79,0.2],[0.64,0.17],[0.55,0.11],[0.49,0.23],[0.46,0.33],[0.34,0.39],[0.18,0.36],
+      [0.05,0.29],[-0.13,0.3],[-0.25,0.22],[-0.48,0.16],[-0.65,0.23],[-0.8,0.28],[-0.92,0.22],
+    ];
+    const rear = [[-0.79,0.34],[-0.6,0.26],[-0.47,0.23],[-0.29,0.29],[-0.24,0.42],[-0.38,0.54],[-0.59,0.56],[-0.74,0.49]];
+    const stem = [[-0.21,0.27],[0.03,0.31],[0.03,0.42],[-0.09,0.55],[-0.14,0.77],[-0.25,0.73],[-0.21,0.53],[-0.14,0.41]];
+    const folds = [
+      [[-0.13,-0.61],[-0.01,-0.49],[-0.06,-0.37],[0.07,-0.26],[0.1,-0.15]],
+      [[-0.49,-0.14],[-0.31,-0.05],[-0.21,-0.08],[-0.04,0.04],[0.22,0.02],[0.46,0.09]],
+      [[0.32,-0.57],[0.25,-0.43],[0.35,-0.32],[0.54,-0.35],[0.68,-0.25]],
+      [[-0.75,-0.03],[-0.59,-0.16],[-0.59,-0.29],[-0.44,-0.39]],
+    ];
+    function inside(path, x, y) {
+      let yes = false;
+      for (let i = 0, j = path.length - 1; i < path.length; j = i++) {
+        const [a, b] = path[i], [u, v] = path[j];
+        if ((b > y) !== (v > y) && x < a + (u - a) * (y - b) / (v - b)) yes = !yes;
       }
-      const seen = new Set();
-      const link = (a, b) => {
-        const k = a < b ? a * 4096 + b : b * 4096 + a;
-        if (a === b || seen.has(k)) return;
-        seen.add(k); edges.push([a, b]); nodes[a].deg++; nodes[b].deg++;
-      };
-      nodes.forEach((n, i) => {
-        const near = nodes.map((m, j) => [j, (m.hx - n.hx) ** 2 + (m.hy - n.hy) ** 2])
-          .filter(([j]) => j !== i).sort((a, b) => a[1] - b[1]);
-        near.slice(0, 3).forEach(([j]) => link(i, j));
-        // One longer "association fibre" for a third of the nodes.
-        if (Math.random() < 0.33) link(i, near[6 + ((Math.random() * 18) | 0)][0]);
-      });
-      adj = nodes.map(() => []);
-      edges.forEach(([a, b], e) => { adj[a].push(e); adj[b].push(e); });
-      fluid = new Fluid(48, 28);
+      return yes;
     }
 
-    const toScreen = (n) => [cx + n.x * scale, cy + n.y * scale];
-
-    function fire(nodeIdx, energy) {
-      for (const e of adj[nodeIdx]) {
-        if (pulses.length > 320) return;
-        if (Math.random() < energy) {
-          const [a, b] = edges[e];
-          pulses.push({ e, from: nodeIdx, to: a === nodeIdx ? b : a, t: 0, sp: rand(1.1, 2.2), en: energy * 0.82 });
+    function build() {
+      const add = (x, y, part, rim) => {
+        const lobe = part || (y > -0.03 + x * 0.16 ? 3 : x > y * -0.24 ? 0 : x < -0.56 ? 2 : 1);
+        const z = Math.sqrt(Math.max(0, 1 - x * x - ((y + 0.12) / 0.65) ** 2));
+        nodes.push({ hx: x, hy: y, x, y, sx: 0, sy: 0, vx: 0, vy: 0, lobe, part, rim,
+          z: rim ? 0 : (z * rand(-0.25, 0.55) + rand(-0.06, 0.06)), flash: 0, near: 0, adj: [], ph: rand(0, TAU) });
+        return nodes.length - 1;
+      };
+      const link = (a, b, rim = false) => {
+        if (a.adj.includes(b)) return;
+        edges.push({ a, b, rim }); a.adj.push(b); b.adj.push(a);
+      };
+      for (const path of [cortex, rear, stem, ...folds]) {
+        const part = path === rear ? 4 : path === stem ? 5 : 0, loop = !folds.includes(path);
+        const start = nodes.length;
+        for (let i = 0; i < path.length; i++) {
+          const [x, y] = path[i], [u, v] = path[(i + 1) % path.length];
+          const count = !loop && i === path.length - 1 ? 1 : Math.ceil(Math.hypot(x - u, y - v) / 0.095);
+          for (let j = 0; j < count; j++) {
+            const k = add(lerp(x, u, j / count), lerp(y, v, j / count), part, loop);
+            if (k > start) link(nodes[k - 1], nodes[k], true);
+          }
         }
+        if (loop) link(nodes[start], nodes[nodes.length - 1], true);
+      }
+      for (let tries = 0; nodes.length < 380 && tries < 20000; tries++) {
+        const x = rand(-1, 1), y = rand(-0.7, 0.77);
+        const part = inside(cortex, x, y) ? 0 : inside(rear, x, y) ? 4 : inside(stem, x, y) ? 5 : -1;
+        if (part < 0 || nodes.some((n) => (n.x - x) ** 2 + (n.y - y) ** 2 < 0.052 ** 2)) continue;
+        add(x, y, part, false);
+      }
+      for (const a of nodes) {
+        const distance = (b) => (a.x - b.x) ** 2 + (a.y - b.y) ** 2;
+        const near = nodes.filter((b) => a !== b && a.part === b.part).sort((b, d) => distance(b) - distance(d));
+        for (let i = 0; i < 4; i++) if (distance(near[i]) < 0.18 ** 2) link(a, near[i]);
+        if (near.length > 24 && Math.random() < 0.55) link(a, near[Math.floor(rand(6, 24))]);
+        if (a.part && a.y < 0.35) {
+          const bridge = nodes.find((b) => b.part === 0 && distance(b) < 0.12 ** 2);
+          if (bridge) link(a, bridge);
+        }
+      }
+    }
+
+    function nearest(x, y, radius) {
+      let best = -1, bd = radius * radius;
+      nodes.forEach((n, i) => {
+        const d = (n.sx - x) ** 2 + (n.sy - y) ** 2;
+        if (d < bd) { bd = d; best = i; }
+      });
+      return best;
+    }
+
+    // Refractory nodes break feedback loops. Signals travel a roughly
+    // constant distance per second even on long association fibres.
+    function fire(a, energy, from) {
+      a.flash = energy;
+      for (const b of a.adj) {
+        if (pulses.length >= 180) break;
+        if (b === from || b.flash > 0.18 || (from && Math.random() > energy * 0.32)) continue;
+        const dur = 0.11 + Math.hypot(a.x - b.x, a.y - b.y) * 1.7;
+        pulses.push({ a, b, t: 0, dur, energy: energy * 0.79 });
       }
     }
 
     return {
       label: "NEURAL",
-      init(w, h) { if (!nodes.length) build(); scale = Math.min(w / 2.35, h / 1.75); cx = w / 2; cy = h / 2 - scale * 0.05; },
+      init(w, h) {
+        if (!nodes.length) build();
+        scale = Math.min(w / 2.24, h / 1.77); cx = w / 2; cy = h / 2 - scale * 0.025;
+        fluid = new Fluid(48, clamp(Math.round(48 * h / w), 20, 96));
+        backdrop = document.createElement("canvas"); backdrop.width = w; backdrop.height = h;
+        const b = backdrop.getContext("2d", { alpha: false });
+        clear(b);
+        halo(b, PAL.deep, cx, cy, scale * 1.45, 0.14);
+      },
       stir(x, y, vx, vy) {
-        fluid.inject(x / W, y / H, (vx / W) * 0.9, (vy / H) * 0.9, 0.07);
-        let best = -1, bd = (34 * DPR) ** 2;
-        nodes.forEach((n, i) => { const [sx, sy] = toScreen(n); const d = (sx - x) ** 2 + (sy - y) ** 2; if (d < bd) { bd = d; best = i; } });
-        hover = best;
+        fluid.inject(x / W, y / H, clamp(vx / W, -2, 2), clamp(vy / H, -2, 2), 0.26 * scale / W);
+        hover = nearest(x, y, Math.max(24 * DPR, scale * 0.07)); focus = 1.6;
+        aimX = x / W - 0.5; aimY = y / H - 0.5;
       },
-      tap(x, y) {
-        let best = 0, bd = Infinity;
-        nodes.forEach((n, i) => { const [sx, sy] = toScreen(n); const d = (sx - x) ** 2 + (sy - y) ** 2; if (d < bd) { bd = d; best = i; } });
-        nodes[best].flash = 1.6; fire(best, 1);
-      },
+      tap(x, y) { hover = nearest(x, y, Infinity); focus = 1.2; fire(nodes[hover], 1.35); },
       frame(c, dt, t) {
         fluid.step(dt);
         const cpu = STATS && STATS.cpu ? STATS.cpu.avg : 15;
-        spawnAcc += dt * (1.2 + cpu * 0.12);
-        while (spawnAcc > 1) { spawnAcc--; const i = (Math.random() * nodes.length) | 0; nodes[i].flash = 1; fire(i, 0.85); }
+        spawnAcc += dt * (1.6 + cpu * 0.055);
+        while (spawnAcc >= 1) { spawnAcc--; fire(nodes[(Math.random() * nodes.length) | 0], 0.92); }
+        focus = Math.max(0, focus - dt);
+        const f = Math.min(1, focus * 2), target = nodes[hover];
+        yaw = lerp(yaw, 0.115 * Math.sin(t * 0.31) + f * aimX * 0.26, 1 - Math.exp(-dt * 3));
+        tilt = lerp(tilt, 0.065 * Math.cos(t * 0.23) + f * aimY * 0.18, 1 - Math.exp(-dt * 3));
 
-        // Physics: spring home (homes breathe with noise) + fluid push.
+        // Spring home through the fluid, then project once per node.
+        const damp = Math.exp(-dt * 4), turn = Math.cos(yaw);
         for (const n of nodes) {
-          const hx = n.hx + noise3(n.hx * 1.7, n.hy * 1.7, t * 0.07) * 0.025;
-          const hy = n.hy + noise3(n.hx * 1.7 + 9, n.hy * 1.7, t * 0.07) * 0.025;
-          const [sx, sy] = toScreen(n);
-          fluid.sample(sx / W, sy / H, tmp2);
-          n.vx += ((hx - n.x) * 9 + tmp2[0] * W / scale * 6) * dt;
-          n.vy += ((hy - n.y) * 9 + tmp2[1] * H / scale * 6) * dt;
-          const damp = Math.exp(-dt * 3.2);
-          n.vx *= damp; n.vy *= damp;
+          fluid.sample(n.sx / W, n.sy / H, tmp2);
+          const hx = n.hx + noise3(n.hx * 2, n.hy * 2, t * 0.1) * 0.023;
+          const hy = n.hy + noise3(n.hx * 2 + 9, n.hy * 2, t * 0.1) * 0.023;
+          n.vx = (n.vx + ((hx - n.x) * 13 + clamp(tmp2[0] * W / scale, -4, 4) * 4) * dt) * damp;
+          n.vy = (n.vy + ((hy - n.y) * 13 + clamp(tmp2[1] * H / scale, -4, 4) * 4) * dt) * damp;
           n.x += n.vx * dt; n.y += n.vy * dt;
-          n.flash = Math.max(0, n.flash - dt * 1.6);
+          n.sx = cx + (n.x * turn + n.z * yaw) * scale;
+          n.sy = cy + (n.y + n.z * tilt) * scale;
+          n.flash *= Math.exp(-dt * 2.4);
+          n.near = target && (target === n || target.adj.includes(n)) ? f : 0;
         }
 
-        c.fillStyle = rgba(PAL.bg, 1); c.fillRect(0, 0, W, H);
-        const g = c.createRadialGradient(cx, cy, 0, cx, cy, scale * 1.3);
-        g.addColorStop(0, rgba(PAL.accent, PAL.light ? 0.06 : 0.07)); g.addColorStop(1, rgba(PAL.bg, 0));
-        c.fillStyle = g; c.fillRect(0, 0, W, H);
+        c.drawImage(backdrop, 0, 0);
+        for (let i = 0; i < 180; i++) {
+          const n = nodes[i];
+          const x = (i * 0.618 % 1) * W + 16 * U * Math.sin(t * 0.17 + n.ph);
+          const y = (i * 0.373 % 1) * H + 22 * U * Math.cos(t * 0.11 + i);
+          const size = (1 + i % 4 * 0.42) * U;
+          c.fillStyle = rgba(PAL.ice, 0.17 + 0.12 * Math.sin(t + i));
+          c.fillRect(x, y, size, size);
+        }
 
-        // Edges, batched per lobe colour. Stretched edges glow brighter.
-        c.lineWidth = Math.max(0.6, DPR * 0.7);
-        const hoverSet = new Set(hover >= 0 ? adj[hover].map((e) => e) : []);
-        for (let L = 0; L < 6; L++) {
+        // Batch by tint, with a separate stroke for the cortical rim.
+        for (let l = 0; l <= 6; l++) {
           c.beginPath();
-          for (let e = 0; e < edges.length; e++) {
-            const [a, b] = edges[e];
-            if (nodes[a].lobe !== L || hoverSet.has(e)) continue;
-            const [ax, ay] = toScreen(nodes[a]), [bx, by] = toScreen(nodes[b]);
-            c.moveTo(ax, ay); c.lineTo(bx, by);
+          for (const e of edges) {
+            if ((e.rim ? 6 : e.a.lobe) !== l) continue;
+            c.moveTo(e.a.sx, e.a.sy); c.lineTo(e.b.sx, e.b.sy);
           }
-          c.strokeStyle = rgba(mix(PAL.tints[L], PAL.dim, 0.55), PAL.light ? 0.4 : 0.26);
+          c.lineWidth = (l === 6 ? 1.45 : 0.9) * U;
+          c.strokeStyle = rgba(l === 6 ? PAL.ice : PAL.tints[l], (l === 6 ? 0.58 : 0.34) * (target ? 1 - f * 0.46 : 1));
           c.stroke();
         }
-        if (hover >= 0) {
+        if (target && f) {
           c.beginPath();
-          for (const e of hoverSet) { const [a, b] = edges[e]; const [ax, ay] = toScreen(nodes[a]), [bx, by] = toScreen(nodes[b]); c.moveTo(ax, ay); c.lineTo(bx, by); }
-          c.strokeStyle = rgba(PAL.bright, 0.8); c.lineWidth = 1.4 * DPR; c.stroke();
+          for (const b of target.adj) { c.moveTo(target.sx, target.sy); c.lineTo(b.sx, b.sy); }
+          c.strokeStyle = rgba(PAL.bright, 0.9 * f); c.lineWidth = 2 * U; c.stroke();
+          c.beginPath(); c.arc(target.sx, target.sy, 15 * U, 0, TAU); c.stroke();
         }
-
-        // Pulses travel along edges; arrival lights the node and may cascade.
         c.globalCompositeOperation = glow();
         for (let i = pulses.length - 1; i >= 0; i--) {
-          const p = pulses[i];
-          p.t += dt * p.sp;
-          const A = toScreen(nodes[p.from]), B = toScreen(nodes[p.to]);
-          const col = PAL.tints[nodes[p.to].lobe];
-          if (p.t >= 1) { pulses.splice(i, 1); nodes[p.to].flash = Math.min(1.4, nodes[p.to].flash + 0.7); if (p.en > 0.25) fire(p.to, p.en); continue; }
-          const t0 = Math.max(0, p.t - 0.35);
-          c.strokeStyle = rgba(col, 0.55); c.lineWidth = 1.6 * DPR;
-          c.beginPath(); c.moveTo(lerp(A[0], B[0], t0), lerp(A[1], B[1], t0)); c.lineTo(lerp(A[0], B[0], p.t), lerp(A[1], B[1], p.t)); c.stroke();
-          c.fillStyle = rgba(PAL.bright, 0.9);
-          c.beginPath(); c.arc(lerp(A[0], B[0], p.t), lerp(A[1], B[1], p.t), 1.6 * DPR, 0, TAU); c.fill();
-        }
-
-        // Nodes: size by degree (Obsidian-style hubs), halo when firing.
-        for (let i = 0; i < nodes.length; i++) {
-          const n = nodes[i];
-          const [x, y] = toScreen(n);
-          const col = PAL.tints[n.lobe];
-          const r = (1.2 + Math.min(n.deg, 9) * 0.32) * DPR * (1 + 0.15 * Math.sin(t * 1.3 + n.ph));
-          if (n.flash > 0.02) {
-            c.fillStyle = rgba(col, (PAL.light ? 0.1 : 0.22) * n.flash);
-            c.beginPath(); c.arc(x, y, r * (3 + n.flash * 3), 0, TAU); c.fill();
+          const p = pulses[i], { a, b } = p;
+          p.t += dt / p.dur;
+          if (p.t >= 1) {
+            pulses.splice(i, 1);
+            if (b.flash < 0.2 && p.energy > 0.26) fire(b, p.energy, a);
+            continue;
           }
-          c.fillStyle = rgba(mix(col, PAL.bright, Math.min(1, n.flash * 0.7)), 0.75 + 0.25 * Math.min(1, n.flash));
-          c.beginPath(); c.arc(x, y, r, 0, TAU); c.fill();
+          const x = lerp(a.sx, b.sx, p.t), y = lerp(a.sy, b.sy, p.t), col = PAL.tints[b.lobe];
+          const tail = Math.max(0, p.t - 0.62);
+          c.strokeStyle = rgba(col, p.energy); c.lineWidth = 1.8 * U;
+          c.beginPath(); c.moveTo(lerp(a.sx, b.sx, tail), lerp(a.sy, b.sy, tail)); c.lineTo(x, y); c.stroke();
+          halo(c, col, x, y, 14 * U, p.energy); dot(c, x, y, 1.8 * U, PAL.bright, 0.95);
         }
-        c.globalCompositeOperation = "source-over";
-        if (hover >= 0 && Math.random() < 0.01) hover = -1;
+        for (const n of nodes) {
+          const col = PAL.tints[n.lobe], light = Math.min(1, n.flash + n.near);
+          const r = (1.7 + 0.095 * (Math.min(n.adj.length, 10) - 2) ** 2 + light * 2 + 0.24 * Math.sin(t * 1.4 + n.ph)) * U;
+          if (light > 0.05 || r > 3 * U) halo(c, col, n.sx, n.sy, r * (5 + light * 5), 0.26 + light * 0.63);
+          dot(c, n.sx, n.sy, r, col, Math.min(1, 0.76 + n.z * 0.5 + light));
+          if (light > 0.1) dot(c, n.sx, n.sy, r * 0.78, PAL.bright, light);
+        }
       },
       hud() {
         const cpu = STATS && STATS.cpu ? STATS.cpu.avg : null;
-        return `<div class="amb-title">NEURAL</div>
-          <div class="amb-sub">${nodes.length} nodes · ${edges.length} synapses · ${pulses.length} in flight</div>
-          <div class="amb-sub">firing rate follows CPU${cpu != null ? ` · ${cpu.toFixed(0)}%` : ""} · drag to disturb · tap to fire</div>`;
+        return `${heading("NEURAL")}
+          <div class="amb-sub">${nodes.length} nodes · ${edges.length} synapses</div>
+          <div class="amb-sub">${pulses.length} in flight${cpu != null ? ` · CPU ${cpu.toFixed(0)}%` : ""}</div>
+          <div class="amb-hint">Drag to stir · Tap to fire</div>`;
       },
     };
   })();
@@ -364,7 +433,7 @@
     const SIMKINDS = [["ssh", 5], ["mail", 3], ["bot", 2], ["web", 1], ["other", 1]];
 
     let land = null, mapX = 0, mapY = 0, mapW = 0, mapH = 0, cell = 0, base = null;
-    let arcs = [], rings = [], queue = [], ticker = [], hot = new Map(), heat = null, heatKind = null;
+    let labels = [], arcs = [], rings = [], queue = [], ticker = [], hot = new Map(), heat = null, heatKind = null;
     let seq = 0, info = null, mode = "connecting", pollTimer = 0, rateAcc = 0, simAcc = 0, released = 0;
     // Real reports from the last hour; replayed when the live queue runs
     // dry between polls so the map never goes quiet (still real origins).
@@ -379,24 +448,46 @@
     const proj = (lat, lon) => [mapX + ((lon + 180) / 360) * mapW, mapY + ((WORLD.latN - lat) / (WORLD.latN - WORLD.latS)) * mapH];
     const pick = (list, total) => { let r = Math.random() * total; for (const x of list) { r -= x[3] !== undefined ? x[3] : x[1]; if (r <= 0) return x; } return list[0]; };
 
+    const kinds = Object.values(KIND);
+    for (const k of kinds) k.hue = k.col;
+
     function layout(w, h) {
       if (!WORLD) return;
       const ratio = WORLD.cols / WORLD.rows;
-      mapW = Math.min(w * 0.97, h * 0.8 * ratio); mapH = mapW / ratio;
-      mapX = (w - mapW) / 2; mapY = (h - mapH) / 2 + h * 0.03;
+      mapW = Math.min(w * 0.96, h * 0.64 * ratio); mapH = mapW / ratio;
+      mapX = (w - mapW) / 2; mapY = (h - mapH) / 2;
       cell = mapW / WORLD.cols;
+      arcs.length = rings.length = 0;
+      for (const k of kinds) k.col = PAL.light ? mix(k.hue, PAL.fg, 0.42) : k.hue;
+      KIND.local.col = PAL.bright;
       base = document.createElement("canvas"); base.width = w; base.height = h;
-      const b = base.getContext("2d");
-      b.fillStyle = rgba(mix(PAL.dim, PAL.bg, 0.35), PAL.light ? 0.6 : 0.42);
+      const b = base.getContext("2d", { alpha: false });
+      clear(b);
+      halo(b, PAL.deep, w / 2, h / 2, mapW * 0.58, 0.13);
+      // Latitude / longitude lines and edge ticks behind the land.
+      b.strokeStyle = rgba(PAL.ice, 0.115); b.lineWidth = U * 0.8;
+      b.beginPath();
+      for (let lon = -180; lon <= 180; lon += 30) {
+        const [x] = proj(0, lon);
+        b.moveTo(x, mapY); b.lineTo(x, mapY + mapH);
+      }
+      for (let lat = -45; lat <= 75; lat += 15) {
+        const [, y] = proj(lat, 0);
+        b.moveTo(mapX, y); b.lineTo(mapX + mapW, y);
+        b.fillStyle = rgba(PAL.accent, 0.52);
+        b.fillRect(mapX, y, 6 * U, U); b.fillRect(mapX + mapW - 6 * U, y, 6 * U, U);
+      }
+      b.stroke();
+      const ink = mix(PAL.ice, PAL.dim, 0.42);
       for (let r = 0; r < WORLD.rows; r++) for (let q = 0; q < WORLD.cols; q++) {
         if (!land[r * WORLD.cols + q]) continue;
-        b.beginPath(); b.arc(mapX + (q + 0.5) * cell, mapY + (r + 0.5) * cell, cell * 0.26, 0, TAU); b.fill();
+        dot(b, mapX + (q + 0.5) * cell, mapY + (r + 0.5) * cell, cell * 0.31, ink, 0.4 + 0.09 * Math.cos(q * 0.07 + r * 0.13));
       }
     }
 
     function addHeat(lat, lon, kind, amt) {
       const q = Math.round(((lon + 180) / 360) * WORLD.cols - 0.5), r = Math.round(((WORLD.latN - lat) / (WORLD.latN - WORLD.latS)) * WORLD.rows - 0.5);
-      const kidx = Object.keys(KIND).indexOf(kind);
+      const kidx = kinds.indexOf(KIND[kind]);
       for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
         const x = q + dx, y = r + dy;
         if (x < 0 || y < 0 || x >= WORLD.cols || y >= WORLD.rows) continue;
@@ -408,8 +499,19 @@
       }
     }
 
+    const bez = (a, t, i) => lerp(lerp(a.A[i], a.C[i], t), lerp(a.C[i], a.B[i], t), t);
+
+    function mark(ev, history) {
+      const kind = Object.hasOwn(KIND, ev.kind) ? ev.kind : "other";
+      addHeat(ev.lat, ev.lon, kind, history ? 0.25 : ev.local ? 0.9 : 0.35);
+      const h = hot.get(ev.cc) || { cc: ev.cc, lat: ev.lat, lon: ev.lon, n: 0, glow: 0 };
+      h.n++; h.glow = Math.min(1, h.glow + (history ? 0.1 : 0.25)); h.kind = kind;
+      hot.set(ev.cc, h);
+      return kind;
+    }
+
     function launch(ev) {
-      const kind = KIND[ev.kind] ? ev.kind : "other";
+      const kind = mark(ev, false);
       const jl = (Math.random() - 0.5) * 3, jo = (Math.random() - 0.5) * 3;
       const src = [ev.lat + jl, ev.lon + jo];
       let dst, dname;
@@ -417,13 +519,10 @@
       else { const t = pick(TARGETS, TW); dst = [t[1] + (Math.random() - 0.5), t[2] + (Math.random() - 0.5)]; dname = t[0]; }
       const A = proj(src[0], src[1]), B = proj(dst[0], dst[1]);
       const d = Math.hypot(B[0] - A[0], B[1] - A[1]);
-      arcs.push({ A, B, C: [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2 - d * 0.38], t: 0, dur: 1.2 + d / (mapW * 0.55), col: KIND[kind].col, local: ev.local });
+      arcs.push({ A, B, C: [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2 - Math.min(d * 0.4, mapH * 0.35)], t: 0, dur: 1.6 + d / (mapW * 0.46), col: KIND[kind].col, local: ev.local });
       rings.push({ x: A[0], y: A[1], t: 0, col: KIND[kind].col, big: false });
-      addHeat(ev.lat, ev.lon, kind, ev.local ? 0.9 : 0.35);
-      const h = hot.get(ev.cc) || { cc: ev.cc, lat: ev.lat, lon: ev.lon, n: 0, glow: 0, kind };
-      h.n++; h.glow = Math.min(1, h.glow + 0.25); h.kind = kind; hot.set(ev.cc, h);
       ticker.unshift({ kind, ip: ev.ip || "", cc: ev.cc, to: dname, local: ev.local, jail: ev.jail || "" });
-      ticker.length = Math.min(ticker.length, 7);
+      ticker.length = Math.min(ticker.length, 3);
       released++;
     }
 
@@ -431,14 +530,20 @@
       try {
         const r = await fetch(`api/threats?since=${seq}`, { cache: "no-store" });
         const d = await r.json();
+        if (!WORLD) return;
+        if (d.enabled !== info?.enabled) {
+          queue.length = recent.length = ticker.length = labels.length = arcs.length = rings.length = 0;
+          hot.clear(); heat?.fill(0); released = seq = 0;
+        }
         info = d;
+        if (active && scene === threats) hudAt = 0;
         if (!d.enabled) { mode = "sim"; return; }
         mode = "live";
         const evs = Array.isArray(d.events) ? d.events : [];
         if (seq === 0) {
           // History: pre-warm the heat so the map opens "already alive",
           // then animate only the most recent handful.
-          evs.slice(0, -40).forEach((e) => { addHeat(e.lat, e.lon, e.kind, 0.25); const h = hot.get(e.cc) || { cc: e.cc, lat: e.lat, lon: e.lon, n: 0, glow: 0, kind: e.kind }; h.n++; h.glow = Math.min(1, h.glow + 0.1); hot.set(e.cc, h); });
+          evs.slice(0, -40).forEach((e) => mark(e, true));
           queue.push(...evs.slice(-40));
         } else queue.push(...evs);
         recent.push(...evs);
@@ -452,7 +557,6 @@
     return {
       label: "THREATS",
       init(w, h) { layout(w, h); },
-      palette() { if (W) layout(W, H); },
       enter() { poll(); clearInterval(pollTimer); pollTimer = setInterval(poll, 10000); },
       leave() { clearInterval(pollTimer); pollTimer = 0; },
       stir(x, y, vx, vy) {
@@ -465,105 +569,126 @@
         }
       },
       tap(x, y) { rings.push({ x, y, t: 0, col: PAL.accent, big: true }); },
-      frame(c, dt) {
+      frame(c, dt, now) {
         if (!WORLD) { c.fillStyle = rgba(PAL.bg, 1); c.fillRect(0, 0, W, H); return; }
         // Release queued live events evenly across the poll window.
         if (mode === "live") {
-          const rate = Math.max(1.6, queue.length / 45);
+          const rate = Math.max(3.2, queue.length / 45);
           rateAcc += dt * rate;
           while (rateAcc >= 1) {
             rateAcc--;
             if (queue.length) launch(queue.shift());
-            else if (recent.length) launch(Object.assign({}, recent[(Math.random() * recent.length) | 0], { replay: true }));
+            else if (recent.length) launch(recent[(Math.random() * recent.length) | 0]);
             else { rateAcc = 0; break; }
           }
         } else if (mode === "sim") {
-          simAcc += dt * 2.2;
+          simAcc += dt * 3.2;
           while (simAcc >= 1) {
             simAcc--;
-            const s = pick(SIM, SW), k = pick(SIMKINDS.map(([n, w]) => [n, w]), 12);
+            const s = pick(SIM, SW), k = pick(SIMKINDS, 12);
             launch({ cc: s[0], lat: s[1], lon: s[2], kind: k[0], ip: "", local: false });
           }
         }
 
-        c.fillStyle = rgba(PAL.bg, 1); c.fillRect(0, 0, W, H);
         c.drawImage(base, 0, 0);
-
-        // Heat on land dots (decays with ~4 min half-life).
         const decay = Math.exp(-dt / 350);
-        const kinds = Object.values(KIND);
         c.globalCompositeOperation = glow();
         for (let k = 0; k < heat.length; k++) {
           const hv = heat[k];
           if (hv < 0.02) continue;
           heat[k] = hv * decay;
           const q = k % WORLD.cols, r = (k / WORLD.cols) | 0;
-          c.fillStyle = rgba(kinds[heatKind[k]].col, Math.min(0.85, hv * 0.7));
-          c.beginPath(); c.arc(mapX + (q + 0.5) * cell, mapY + (r + 0.5) * cell, cell * (0.26 + Math.min(0.12, hv * 0.1)), 0, TAU); c.fill();
+          dot(c, mapX + (q + 0.5) * cell, mapY + (r + 0.5) * cell, cell * (0.31 + Math.min(0.12, hv * 0.1)),
+            kinds[heatKind[k]].col, Math.min(0.92, hv * 0.85));
         }
-        // Country hotspots — soft pulsing glow sized by report count.
-        const now = performance.now() / 1000;
         for (const h of hot.values()) {
           h.glow *= Math.exp(-dt / 20);
           const [x, y] = proj(h.lat, h.lon);
-          const rad = cell * (2 + Math.sqrt(h.n) * 0.9) * (1 + 0.08 * Math.sin(now * 2 + h.lat));
-          const g = c.createRadialGradient(x, y, 0, x, y, rad);
-          g.addColorStop(0, rgba(KIND[h.kind] ? KIND[h.kind].col : PAL.warn, 0.18 + 0.35 * h.glow)); g.addColorStop(1, rgba(PAL.bg, 0));
-          c.fillStyle = g; c.beginPath(); c.arc(x, y, rad, 0, TAU); c.fill();
+          const rad = cell * (4 + Math.min(6, Math.sqrt(h.n))) * (1 + 0.08 * Math.sin(now * 2 + h.lat));
+          halo(c, KIND[h.kind].col, x, y, rad, 0.23 + 0.5 * h.glow);
         }
-        // Arcs: comet head along a quadratic bezier with a fading tail.
-        const bz = (a, t) => [(1 - t) ** 2 * a.A[0] + 2 * (1 - t) * t * a.C[0] + t * t * a.B[0], (1 - t) ** 2 * a.A[1] + 2 * (1 - t) * t * a.C[1] + t * t * a.B[1]];
+
+        // Draw the exact sub-curve between tail and head. Only the few
+        // moving comets need gradients, never the dots or hotspots.
         for (let i = arcs.length - 1; i >= 0; i--) {
           const a = arcs[i];
           a.t += dt / a.dur;
-          if (a.t >= 1.35) { arcs.splice(i, 1); continue; }
-          const head = Math.min(1, a.t), tail = Math.max(0, a.t - 0.45);
-          const steps = 14;
-          for (let s = 0; s < steps; s++) {
-            const t0 = lerp(tail, head, s / steps), t1 = lerp(tail, head, (s + 1) / steps);
-            const p0 = bz(a, t0), p1 = bz(a, t1);
-            const fade = a.t > 1 ? 1 - (a.t - 1) / 0.35 : 1;
-            c.strokeStyle = rgba(a.col, (s / steps) * 0.85 * fade);
-            c.lineWidth = (a.local ? 2.4 : 1.4) * DPR * (0.4 + s / steps);
-            c.beginPath(); c.moveTo(p0[0], p0[1]); c.lineTo(p1[0], p1[1]); c.stroke();
-          }
+          if (a.t >= 1.5) { arcs.splice(i, 1); continue; }
+          const head = Math.min(1, a.t), tail = Math.max(0, a.t - 0.5);
+          const x0 = bez(a, tail, 0), y0 = bez(a, tail, 1);
+          const x1 = bez(a, head, 0), y1 = bez(a, head, 1);
+          const mid = (tail + head) / 2;
+          const g = c.createLinearGradient(x0, y0, x1, y1);
+          g.addColorStop(0, rgba(a.col, 0)); g.addColorStop(0.65, rgba(a.col, 0.58)); g.addColorStop(1, rgba(a.col, 1));
+          c.globalAlpha = Math.min(1, (1.5 - a.t) * 2);
+          c.strokeStyle = rgba(a.col, 0.18); c.lineWidth = U;
+          c.beginPath(); c.moveTo(...a.A); c.quadraticCurveTo(...a.C, ...a.B); c.stroke();
+          c.strokeStyle = g; c.lineWidth = (a.local ? 3 : 1.85) * U;
+          c.beginPath(); c.moveTo(x0, y0);
+          c.quadraticCurveTo(2 * bez(a, mid, 0) - (x0 + x1) / 2, 2 * bez(a, mid, 1) - (y0 + y1) / 2, x1, y1);
+          c.stroke();
+          c.lineWidth *= 4; c.globalAlpha *= 0.1; c.stroke(); c.globalAlpha = 1;
           if (a.t < 1) {
-            const p = bz(a, head);
-            c.fillStyle = rgba(PAL.light ? a.col : mix(a.col, [255, 255, 255], 0.6), 0.95);
-            c.beginPath(); c.arc(p[0], p[1], (a.local ? 3 : 2) * DPR, 0, TAU); c.fill();
-          } else if (!a.hit) { a.hit = true; rings.push({ x: a.B[0], y: a.B[1], t: 0, col: a.col, big: a.local }); }
+            halo(c, a.col, x1, y1, 19 * U, 0.95);
+            dot(c, x1, y1, (a.local ? 4 : 2.7) * U, PAL.light ? a.col : PAL.bright, 1);
+          } else if (!a.hit) {
+            a.hit = true; rings.push({ x: x1, y: y1, t: 0, col: a.col, big: a.local });
+          }
         }
         for (let i = rings.length - 1; i >= 0; i--) {
           const r = rings[i];
-          r.t += dt / (r.big ? 1.6 : 0.9);
+          r.t += dt / (r.big ? 1.6 : 1.1);
           if (r.t >= 1) { rings.splice(i, 1); continue; }
-          c.strokeStyle = rgba(r.col, (1 - r.t) * 0.8); c.lineWidth = 1.2 * DPR;
-          c.beginPath(); c.arc(r.x, r.y, (r.big ? 40 : 12) * DPR * r.t + 1, 0, TAU); c.stroke();
-        }
-        if (info && info.home) {
-          const [x, y] = proj(info.home.lat, info.home.lon);
-          c.strokeStyle = rgba(PAL.bright, 0.5 + 0.3 * Math.sin(now * 3)); c.lineWidth = 1.2 * DPR;
-          c.beginPath(); c.arc(x, y, 4 * DPR, 0, TAU); c.stroke();
+          const radius = (r.big ? 60 : 28) * U, fade = 1 - r.t;
+          halo(c, r.col, r.x, r.y, radius * 1.5, fade * fade);
+          dot(c, r.x, r.y, 4 * U * fade, r.col, fade);
+          c.strokeStyle = rgba(r.col, fade * 0.85); c.lineWidth = 1.25 * U;
+          c.beginPath(); c.arc(r.x, r.y, radius * (1 - fade * fade) + 1, 0, TAU); c.stroke();
         }
         c.globalCompositeOperation = "source-over";
-        if (arcs.length > 220) arcs.splice(0, arcs.length - 220);
+        const fs = Math.max(10 * DPR, U * 14);
+        c.font = `bold ${fs}px ${FONT}`; c.textAlign = "center";
+        for (const label of labels) {
+          const { x, y, home, y0 } = label;
+          const w = fs * (home ? 3.3 : 2.2);
+          c.strokeStyle = rgba(PAL.bright, 0.7); c.lineWidth = U;
+          c.beginPath(); c.moveTo(x, y); c.lineTo(x, y0); c.stroke();
+          if (home) {
+            c.beginPath(); c.arc(x, y, U * (7 + Math.sin(now * 3)), 0, TAU); c.stroke();
+          }
+          c.fillStyle = rgba(PAL.bg, 0.9); c.fillRect(x - w / 2, y0 - fs * 0.73, w, fs * 1.46);
+          c.fillStyle = rgba(PAL.bright, 1); c.fillText(home ? "HOME" : label.cc, x, y0 + fs * 0.36);
+        }
       },
       hud() {
         const live = mode === "live";
         const st = live && info.stats ? info.stats : null;
-        const badge = live ? `<span class="amb-badge live">● LIVE</span>`
-          : mode === "sim" ? `<button class="amb-badge sim" data-amb-action="enable-threats">SIMULATED · TAP TO ENABLE LIVE FEED</button>`
+        const badge = live ? `<span class="amb-badge live">LIVE</span>`
+          : mode === "sim" ? `<button class="amb-badge sim" data-amb-action="enable-threats" title="Tap to enable live feed">SIMULATED · ENABLE LIVE</button>`
           : `<span class="amb-badge">${mode.toUpperCase()}</span>`;
-        const legend = Object.entries(KIND).filter(([k]) => k !== "local" || (st && st.kinds && st.kinds.local))
-          .map(([k, v]) => `<span class="amb-kind"><i style="background:${rgba(v.col, 1)}"></i>${v.label}${st && st.kinds && st.kinds[k] ? ` ${st.kinds[k]}` : ""}</span>`).join("");
-        const top = st && st.top ? st.top.map(([cc, n]) => `<div class="amb-row"><span>${esc(cc)}</span><span class="amb-bar"><i style="width:${Math.round((n / st.top[0][1]) * 100)}%"></i></span><span>${n}</span></div>`).join("") : "";
-        const tick = ticker.map((e) => `<div class="amb-tick"><b style="color:${rgba(KIND[e.kind].col, 1)}">${KIND[e.kind].label}</b> ${esc(e.ip)} <span class="amb-dim">${esc(e.cc)} → ${esc(e.to)}${e.jail ? ` · ${esc(e.jail)}` : ""}</span></div>`).join("");
-        return `<div class="amb-title">THREAT MAP ${badge}</div>
-          <div class="amb-sub">${live ? `${st ? st.hour : 0} attack reports in the last hour · ${released} drawn` : mode === "sim" ? "illustrative traffic — no outbound requests" : "waiting for feed…"}</div>
+        const legend = Object.entries(KIND).filter(([k]) => k !== "local" || st?.kinds?.local)
+          .map(([k, v]) => `<span class="amb-kind"><i style="background:${rgba(v.col, 1)}"></i>${v.label}${st?.kinds?.[k] ? " " + esc(st.kinds[k]) : ""}</span>`).join("");
+        const top = st ? st.top : Array.from(hot.values()).sort((a, b) => b.n - a.n).slice(0, 6).map((h) => [h.cc, h.n]);
+        const bars = top.map(([cc, n]) => `<div class="amb-row"><span>${esc(cc)}</span><span class="amb-bar"><i style="width:${Math.round(n / top[0][1] * 100)}%"></i></span><span>${esc(n)}</span></div>`).join("");
+        const tick = ticker.map((e) => `<div class="amb-tick"><b style="color:${rgba(KIND[e.kind].col, 1)}">${KIND[e.kind].label}</b> ${esc(e.ip)} <span class="amb-dim">${esc(e.cc)} → ${esc(e.to)}${e.jail ? " · " + esc(e.jail) : ""}</span></div>`).join("");
+
+        // Give HOME first choice of label position in crowded regions.
+        labels = [];
+        const fs = Math.max(10 * DPR, U * 14);
+        for (const h of [info?.home, ...top.slice(0, 4).map(([cc]) => hot.get(cc))]) {
+          if (!h || !WORLD) continue;
+          const [x, y] = proj(h.lat, h.lon);
+          for (const offset of [-fs * 2.3, fs * 2.3]) {
+            if (labels.some((l) => Math.abs(l.x - x) < fs * 3.5 && Math.abs(l.y0 - y - offset) < fs * 1.8)) continue;
+            labels.push({ cc: h.cc, home: h === info.home, x, y, y0: y + offset }); break;
+          }
+        }
+        return `${heading("THREAT MAP", badge)}
+          <div class="amb-count"><div class="amb-cap">${live ? "REPORTS / 1H" : mode === "sim" ? "SIMULATED" : "REPORTS"}</div><b>${st ? esc(st.hour) : released}</b></div>
           <div class="amb-legend">${legend}</div>
-          ${top ? `<div class="amb-top"><div class="amb-dim">TOP ORIGINS · 1H</div>${top}</div>` : ""}
-          <div class="amb-ticker">${tick}</div>
-          <div class="amb-foot">${live ? esc(info.attribution || "") + " · origins real, cloud targets illustrative, BANNED HERE = this host's fail2ban" : ""}</div>`;
+          ${bars ? `<div class="amb-top"><div class="amb-cap">TOP ORIGINS${live ? " / 1H" : ""}</div>${bars}</div>` : ""}
+          <div class="amb-ticker"><div class="amb-cap">${live ? "RECENT REPORTS" : mode === "sim" ? "SIMULATION" : ""}</div>${tick}</div>
+          <div class="amb-foot">${live ? esc(info.attribution || "") + " · Recent origins replayed · Cloud targets illustrative" : mode === "sim" ? "Illustrative traffic · No outbound requests" : "Waiting for feed…"}</div>`;
       },
     };
   })();
@@ -572,47 +697,77 @@
   // FLOW — curl-noise aurora of particle trails. Drag to swirl.
   // ══════════════════════════════════════════════════════════════
   const flow = (() => {
-    let P = [], fluid, n = 0;
-    const spawn = (p) => { p.x = Math.random() * W; p.y = Math.random() * H; p.px = p.x; p.py = p.y; p.life = rand(3, 9); p.age = 0; };
+    let particles = [], fluid, field, buckets, cols, scroll = 0, fadeTime = 0;
+    const spawn = (p) => {
+      p.x = rand(0, W); p.y = rand(0, H); p.life = rand(4, 12); p.age = 0;
+      p.speed = rand(0.7, 1.25); p.layer = Math.random() < 0.23 ? 1 : 0;
+    };
     return {
       label: "FLOW", trails: true,
       init(w, h) {
-        n = clamp(Math.round((w * h) / (650 * DPR * DPR)), 900, 3200);
-        P = Array.from({ length: n }, () => { const p = {}; spawn(p); p.age = rand(0, p.life); return p; });
-        fluid = new Fluid(40, 24);
+        const n = clamp(Math.round(w * h / (620 * DPR * DPR)), 1200, 3000);
+        particles = Array.from({ length: n }, () => { const p = {}; spawn(p); p.age = rand(0, p.life); return p; });
+        fluid = new Fluid(48, clamp(Math.round(48 * h / w), 22, 96));
+        field = new Fluid(Math.ceil(w / (22 * U)), Math.ceil(h / (22 * U)));
+        cols = [PAL.good, mix(PAL.good, PAL.accent, 0.5), PAL.accent, PAL.ice, PAL.warn, PAL.crit];
+        buckets = Array.from({ length: cols.length * 2 }, () => []);
       },
-      stir(x, y, vx, vy) { fluid.inject(x / W, y / H, (vx / W) * 1.4, (vy / H) * 1.4, 0.09); },
-      tap(x, y) { for (let a = 0; a < TAU; a += TAU / 12) fluid.inject(x / W, y / H, Math.cos(a) * 0.5, Math.sin(a) * 0.5, 0.05); },
-      frame(c, dt, t) {
-        fluid.step(dt);
-        c.fillStyle = rgba(PAL.bg, PAL.light ? 0.12 : 0.075); c.fillRect(0, 0, W, H);
-        const sc = 0.0016 / DPR, sp = 70 * DPR, e = 0.5;
-        const buckets = [[], [], [], []];
-        for (const p of P) {
-          const nx = p.x * sc, ny = p.y * sc, z = t * 0.04;
-          // Curl of the noise field ⇒ divergence-free, so trails never clump.
-          const dx = (noise3(nx, ny + e * sc * 100, z) - noise3(nx, ny - e * sc * 100, z));
-          const dy = (noise3(nx + e * sc * 100, ny, z) - noise3(nx - e * sc * 100, ny, z));
-          fluid.sample(p.x / W, p.y / H, tmp2);
+      stir(x, y, vx, vy) { fluid.inject(x / W, y / H, vx / W, vy / H, 145 * U / W); },
+      tap(x, y) {
+        // Offset the impulses from the centre so they don't cancel.
+        for (let a = 0; a < TAU; a += TAU / 16) {
+          const dx = Math.cos(a) * U / W, dy = Math.sin(a) * U / H;
+          fluid.inject(x / W + dx * 55, y / H + dy * 55, dx * 850, dy * 850, 92 * U / W);
+        }
+      },
+      frame(c, dt) {
+        fluid.step(dt); scroll += dt * 0.065;
+        // Tiny alpha steps round to grey on an 8-bit paper background.
+        // Accumulate a few milliseconds before applying each wash.
+        fadeTime += dt;
+        if (fadeTime >= 0.055) {
+          c.fillStyle = rgba(PAL.bg, 1 - Math.exp(-fadeTime * (PAL.light ? 2.5 : 1.8)));
+          c.fillRect(0, 0, W, H); fadeTime = 0;
+        }
+        // Sample one stream function per grid point. Finite differences
+        // give the curl and a second, slower field colours whole ribbons.
+        const { c: nx, r: ny, u, v, u2, v2 } = field;
+        for (let y = 0, k = 0; y < ny; y++) for (let x = 0; x < nx; x++, k++) {
+          u2[k] = noise3(x * 0.038, y * 0.038, scroll);
+          v2[k] = noise3(x * 0.021, y * 0.021, scroll * 0.6 + 6);
+        }
+        for (let y = 0, k = 0; y < ny; y++) for (let x = 0; x < nx; x++, k++) {
+          u[k] = u2[y < ny - 1 ? k + nx : k] - u2[y ? k - nx : k];
+          v[k] = u2[x ? k - 1 : k] - u2[x < nx - 1 ? k + 1 : k];
+        }
+        for (const b of buckets) b.length = 0;
+        for (const p of particles) {
+          const x = p.x / W, y = p.y / H;
+          const hue = field._sample(v2, x * (nx - 1), y * (ny - 1));
+          const speed = 1150 * U * p.speed;
+          field.sample(x, y, tmp2);
+          const dx = tmp2[0] * speed, dy = tmp2[1] * speed;
+          fluid.sample(x, y, tmp2);
           p.px = p.x; p.py = p.y;
-          p.x += (dx * sp + tmp2[0] * W * 0.9) * dt;
-          p.y += (-dy * sp + tmp2[1] * H * 0.9) * dt;
+          p.x += (dx + tmp2[0] * W) * dt; p.y += (dy + tmp2[1] * H) * dt;
           p.age += dt;
           if (p.age > p.life || p.x < -5 || p.y < -5 || p.x > W + 5 || p.y > H + 5) { spawn(p); continue; }
-          const hue = noise3(p.x * sc * 0.5, p.y * sc * 0.5, t * 0.02);
-          buckets[clamp(Math.floor((hue + 1) * 2), 0, 3)].push(p);
+          buckets[clamp(Math.floor(2.7 + hue * 3.7), 0, 5) + p.layer * cols.length].push(p);
         }
-        const cols = [PAL.accent, mix(PAL.accent, PAL.good, 0.6), PAL.warn, mix(PAL.warn, PAL.crit, 0.5)];
         c.globalCompositeOperation = glow();
-        c.lineWidth = 1.3 * DPR;
         buckets.forEach((b, i) => {
+          const col = cols[i % cols.length], front = i >= cols.length;
           c.beginPath();
           for (const p of b) { c.moveTo(p.px, p.py); c.lineTo(p.x, p.y); }
-          c.strokeStyle = rgba(cols[i], PAL.light ? 0.55 : 0.75); c.stroke();
+          if (front) {
+            c.lineWidth = 8 * U; c.strokeStyle = rgba(col, PAL.light ? 0.04 : 0.095); c.stroke();
+          }
+          c.lineWidth = (front ? 1.85 : 1.05) * U;
+          c.strokeStyle = rgba(col, (front ? 0.96 : 0.55) * (PAL.light ? 0.68 : 1)); c.stroke();
         });
-        c.globalCompositeOperation = "source-over";
       },
-      hud: () => `<div class="amb-title">FLOW</div><div class="amb-sub">curl-noise field · drag to swirl · tap to burst</div>`,
+      hud: () => `${heading("FLOW")}<div class="amb-sub">Curl noise · ${particles.length} particles</div>
+        <div class="amb-hint">Drag to swirl · Tap to burst</div>`,
     };
   })();
 
@@ -621,41 +776,91 @@
   // Drag to steer the vanishing point.
   // ══════════════════════════════════════════════════════════════
   const warp = (() => {
-    let S = [], vx = 0, vy = 0, tx = 0, ty = 0, speed = 0.3, held = 0;
-    const reset = (s, far) => { s.x = rand(-1, 1); s.y = rand(-1, 1); s.z = far ? rand(0.6, 1) : rand(0.05, 1); s.pz = s.z; s.tint = Math.random(); };
+    let stars = [], sky, vx = 0, vy = 0, tx = 0, ty = 0, speed = 0.3, held = 0;
     const fmt = (b) => (b >= 1e6 ? (b / 1e6).toFixed(1) + " MB/s" : b >= 1e3 ? (b / 1e3).toFixed(0) + " KB/s" : (b | 0) + " B/s");
+    const streaks = Array.from({ length: 24 }, () => []);
+    function reset(s, far) {
+      const a = rand(0, TAU), r = Math.pow(Math.random(), 1.6) * 0.42 + 0.009;
+      s.x = Math.cos(a) * r; s.y = Math.sin(a) * r;
+      s.z = far ? 1 : rand(0.08, 1); s.tint = Math.random(); s.size = rand(0.45, 1.65);
+    }
+
+    // Bake a low-resolution, twisted band of dust and emission clouds.
+    // Steering moves this much more slowly than the near stars.
+    function nebula() {
+      const cloud = document.createElement("canvas");
+      cloud.width = Math.round(440 * W / Math.max(W, H)); cloud.height = Math.round(440 * H / Math.max(W, H));
+      const b = cloud.getContext("2d"), img = b.createImageData(cloud.width, cloud.height);
+      const seed = rand(0, 50);
+      for (let j = 0, k = 0; j < cloud.height; j++) for (let i = 0; i < cloud.width; i++) {
+        const x = (i - cloud.width / 2) / 125, y = (j - cloud.height / 2) / 125;
+        const r = Math.hypot(x, y), offset = noise3(x, y, seed) * 0.21;
+        const band = y + 0.38 * x + 0.16 * Math.sin(x * 4) + offset;
+        let fog = 0;
+        for (let f = 2; f <= 32; f *= 2) fog += Math.abs(noise3(x * f, band * f, seed + 5)) / Math.sqrt(f);
+        const density = Math.exp(-band * band * 4 - r * 0.65) * (0.08 + 0.58 * fog ** 2);
+        const col = mix(PAL.accent, PAL.crit, clamp(0.46 + x * 0.65 + offset * 1.8, 0, 1));
+        const ink = mix(PAL.bg, col, Math.min(0.65, density * (PAL.light ? 0.5 : 1)));
+        for (let ch = 0; ch < 3; ch++) img.data[k++] = ink[ch];
+        img.data[k++] = 255;
+      }
+      b.putImageData(img, 0, 0);
+      sky = document.createElement("canvas");
+      sky.width = Math.ceil(W * 1.22); sky.height = Math.ceil(H * 1.22);
+      sky.getContext("2d", { alpha: false }).drawImage(cloud, 0, 0, sky.width, sky.height);
+    }
+
     return {
-      label: "WARP", trails: true,
-      init() { S = Array.from({ length: 700 }, () => { const s = {}; reset(s, false); return s; }); },
-      stir(x, y) { tx = (x / W - 0.5) * 0.9; ty = (y / H - 0.5) * 0.9; held = 1.5; },
-      tap() { speed += 2.5; },
-      frame(c, dt) {
+      label: "WARP",
+      init() {
+        nebula();
+        stars = Array.from({ length: 1150 }, () => { const s = {}; reset(s, false); return s; });
+      },
+      stir(x, y) { tx = (x / W - 0.5) * 0.85; ty = (y / H - 0.5) * 0.85; held = 1.5; },
+      tap() { speed = Math.min(6, speed + 3); },
+      frame(c, dt, t) {
         const n = STATS && STATS.net ? (STATS.net.rx || 0) + (STATS.net.tx || 0) : 0;
-        const want = 0.18 + 2.6 * clamp(Math.log10(1 + n / 500) / 5, 0, 1);
+        const want = 0.24 + 2.55 * clamp(Math.log10(1 + n / 500) / 5, 0, 1);
         speed = lerp(speed, want, 1 - Math.exp(-dt * 1.5));
-        held -= dt; if (held <= 0) { tx = lerp(tx, 0, 1 - Math.exp(-dt)); ty = lerp(ty, 0, 1 - Math.exp(-dt)); }
+        held -= dt;
+        if (held <= 0) { tx *= Math.exp(-dt); ty *= Math.exp(-dt); }
         vx = lerp(vx, tx, 1 - Math.exp(-dt * 3)); vy = lerp(vy, ty, 1 - Math.exp(-dt * 3));
-        c.fillStyle = rgba(PAL.bg, PAL.light ? 0.4 : 0.32); c.fillRect(0, 0, W, H);
-        const cx = W * (0.5 - vx), cy = H * (0.5 - vy), f = Math.max(W, H) * 0.5;
+        const cx = W * (0.5 + vx), cy = H * (0.5 + vy), f = Math.max(W, H);
+        c.drawImage(sky, Math.round(W * (-0.11 + vx * 0.21)), Math.round(H * (-0.11 + vy * 0.21)));
         c.globalCompositeOperation = glow();
-        c.lineCap = "round";
-        for (const s of S) {
-          s.pz = s.z; s.z -= dt * speed * 0.35;
-          if (s.z <= 0.02) { reset(s, true); continue; }
-          const x = cx + (s.x / s.z) * f, y = cy + (s.y / s.z) * f;
-          const px = cx + (s.x / s.pz) * f, py = cy + (s.y / s.pz) * f;
-          if (x < -50 || y < -50 || x > W + 50 || y > H + 50) { reset(s, true); continue; }
-          const b = clamp(1 - s.z, 0, 1);
-          const col = s.tint < 0.12 ? PAL.accent : s.tint < 0.2 ? PAL.warn : PAL.fg;
-          c.strokeStyle = rgba(col, b); c.lineWidth = (0.5 + b * 2.2) * DPR;
-          c.beginPath(); c.moveTo(px, py); c.lineTo(x, y); c.stroke();
-        }
+        halo(c, PAL.accent, cx, cy, 220 * U, 0.28 + 0.05 * Math.sin(t));
+        halo(c, PAL.ice, cx, cy, (28 + 16 * speed) * U, 0.55);
         c.globalCompositeOperation = "source-over";
-        this._n = n;
+        c.lineCap = "round";
+        for (const b of streaks) b.length = 0;
+        for (const s of stars) {
+          s.z -= dt * speed * 0.34;
+          if (s.z <= 0.01) { reset(s, true); continue; }
+          const x = cx + s.x * f / s.z, y = cy + s.y * f / s.z;
+          if (x < -50 || y < -50 || x > W + 50 || y > H + 50) { reset(s, true); continue; }
+          // Constant shutter time, independent of the display refresh rate.
+          const trail = s.z / (s.z + speed * 0.031);
+          s.sx = x; s.sy = y; s.px = lerp(cx, x, trail); s.py = lerp(cy, y, trail);
+          const depth = Math.min(7, Math.floor((1 - s.z) * 7 * s.size));
+          streaks[depth + (s.tint < 0.3 ? 0 : s.tint < 0.45 ? 8 : 16)].push(s);
+        }
+        for (let i = 0; i < streaks.length; i++) {
+          const col = i < 8 ? PAL.accent : i < 16 ? PAL.warn : PAL.bright;
+          const b = (i % 8 + 0.5) / 8;
+          c.lineWidth = U * (0.5 + b * b * 2);
+          c.strokeStyle = rgba(col, Math.min(1, b * 1.25));
+          c.beginPath();
+          for (const s of streaks[i]) {
+            c.moveTo(s.px, s.py); c.lineTo(s.sx, s.sy);
+            if (b > 0.76) halo(c, col, s.sx, s.sy, 9 * U * b, 0.47 * b);
+          }
+          c.stroke();
+        }
       },
       hud() {
-        const net = STATS && STATS.net ? STATS.net : null;
-        return `<div class="amb-title">WARP</div><div class="amb-sub">${net ? `↓ ${fmt(net.rx || 0)} · ↑ ${fmt(net.tx || 0)}` : "waiting for stats…"} · speed follows throughput</div><div class="amb-sub">drag to steer · tap to boost</div>`;
+        const net = STATS && STATS.net;
+        return `${heading("WARP")}<div class="amb-sub">${net ? `↓ ${fmt(net.rx || 0)} · ↑ ${fmt(net.tx || 0)}` : "Waiting for stats…"}</div>
+          <div class="amb-hint">Drag to steer · Tap to boost</div>`;
       },
     };
   })();
@@ -665,66 +870,139 @@
   // ping latency (log scale); down hosts blink. Drag to spin it.
   // ══════════════════════════════════════════════════════════════
   const sonar = (() => {
-    let ang = 0, spin = 0, R = 0, cx = 0, cy = 0, ghosts = [];
-    const lit = new Map();
-    const rOf = (ms) => (ms == null ? 1 : clamp((Math.log10(ms) + 2) / 3, 0.08, 0.96)); // 0.01 ms … 10 ms (LAN scale)
+    let ang = -0.8, spin = 0, R = 0, cx = 0, cy = 0, ghosts = [], fs = 12;
+    const lit = new Map(), left = [], right = [];
+    const hosts = () => STATS?.containers?.list || [];
+    const rOf = (ms) => ms == null ? 1 : clamp((Math.log10(ms) + 2) / 3, 0.08, 0.96);
+    function ring(c, x, y, r, col, a, width = 1) {
+      c.strokeStyle = rgba(col, a); c.lineWidth = width * U;
+      c.beginPath(); c.arc(x, y, r, 0, TAU); c.stroke();
+    }
+
+    // Pack labels independently on each side. If a column fills up,
+    // keep the blips and show as many complete names as will fit.
+    function annotate(c, side, dir) {
+      const gap = fs * 1.85, bottom = cy + R;
+      const top = dir < 0 && W < H * 1.95 ? Math.max(cy - R, 11.5 * fs) : cy - R;
+      side.sort((a, b) => a.y - b.y);
+      const n = Math.min(side.length, 1 + Math.floor((bottom - top) / gap));
+      let last = top - gap;
+      c.textAlign = dir > 0 ? "left" : "right";
+      c.font = `${fs}px ${FONT}`;
+      for (let i = 0; i < n; i++) {
+        const p = side[i], h = p.host;
+        const value = h.up === false ? "DOWN" : h.ms != null ? h.ms.toFixed(h.ms < 1 ? 2 : 0) + " ms" : "…";
+        const name = String(h.name || h.host);
+        const limit = Math.max(4, Math.min(22, Math.floor((cx - R * 0.24) / (fs * 0.61)) - value.length - 3));
+        const text = (name.length > limit ? name.slice(0, limit - 1) + "…" : name) + "  " + value;
+        const width = c.measureText(text).width;
+        const x = cx + dir * Math.min(R * 1.24, cx - width - fs);
+        const y = clamp(p.y, last + gap, bottom - (n - i - 1) * gap);
+        last = y;
+        c.strokeStyle = rgba(p.col, 0.32 + 0.38 * p.lit); c.lineWidth = U;
+        c.beginPath(); c.moveTo(p.x, p.y);
+        c.lineTo(p.x + dir * Math.min(Math.abs(y - p.y), Math.abs(x - p.x) * 0.65), y);
+        c.lineTo(x - dir * fs * 0.5, y); c.stroke();
+        c.fillStyle = rgba(PAL.bg, 0.86);
+        c.fillRect(x - (dir > 0 ? 0 : width) - fs * 0.25, y - fs * 0.68, width + fs * 0.5, fs * 1.36);
+        c.fillStyle = rgba(mix(p.col, PAL.bright, 0.32), 0.9 + p.lit * 0.1);
+        c.fillText(text, x, y + fs * 0.34);
+      }
+    }
+
     return {
       label: "SONAR",
-      init(w, h) { R = Math.min(w, h) * 0.42; cx = w / 2; cy = h / 2 + h * 0.02; ghosts = Array.from({ length: 26 }, () => ({ a: rand(0, TAU), r: rand(0.1, 1), lit: 0 })); },
-      stir(x, y, vx, vy) {
-        const dx = x - cx, dy = y - cy, d = Math.hypot(dx, dy) || 1;
-        spin += ((dx * vy - dy * vx) / (d * d)) * 0.02;
+      init(w, h) {
+        R = Math.min(w, h) * 0.39; cx = w / 2; cy = h / 2;
+        fs = Math.max(10 * DPR, 14 * U);
+        ghosts = Array.from({ length: 140 }, () => ({ a: rand(0, TAU), r: Math.sqrt(Math.random()), lit: 0 }));
       },
-      tap() { spin += 4; },
+      stir(x, y, vx, vy) {
+        const dx = x - cx, dy = y - cy;
+        spin = clamp(spin + (dx * vy - dy * vx) / Math.max(R * R * 0.04, dx * dx + dy * dy) * 0.035, -7, 7);
+      },
+      tap() { spin = Math.min(8, spin + 4); },
       frame(c, dt, t) {
         spin *= Math.exp(-dt * 1.2);
-        const prev = ang;
-        ang = (ang + dt * (TAU / 6 + spin)) % TAU;
-        const passed = (a) => { const d0 = ((a - prev) % TAU + TAU) % TAU, d1 = ((ang - prev) % TAU + TAU) % TAU; return d0 <= d1; };
-        c.fillStyle = rgba(PAL.bg, 1); c.fillRect(0, 0, W, H);
-        const line = rgba(PAL.dim, PAL.light ? 0.5 : 0.3);
-        c.strokeStyle = line; c.lineWidth = 1 * DPR;
-        c.font = `${11 * DPR}px ${FONT}`; c.fillStyle = rgba(PAL.dim, 0.8);
-        [0.01, 0.1, 1, 10].forEach((ms) => { const r = rOf(ms) * R; c.beginPath(); c.arc(cx, cy, r, 0, TAU); c.stroke(); c.fillText(`${ms} ms`, cx + 4 * DPR, cy - r - 3 * DPR); });
-        c.beginPath(); c.moveTo(cx - R, cy); c.lineTo(cx + R, cy); c.moveTo(cx, cy - R); c.lineTo(cx, cy + R); c.stroke();
-        // Sweep wedge.
+        const prev = ang, delta = dt * (TAU / 6 + spin);
+        ang = (ang + delta + TAU) % TAU;
+        const passed = (a) => ((delta < 0 ? prev - a : a - prev) + 2 * TAU) % TAU <= Math.abs(delta);
+        clear(c);
+        halo(c, PAL.deep, cx, cy, R * 1.6, 0.22);
+        dot(c, cx, cy, R, PAL.accent, 0.035);
+        ring(c, cx, cy, R, PAL.accent, 0.66, 1.4);
+        ring(c, cx, cy, R * 1.07, PAL.ice, 0.2);
+        c.font = `${fs * 0.88}px ${FONT}`; c.textAlign = "center";
+        c.fillStyle = rgba(PAL.ice, 0.72);
+        for (let step = 0; step < 2; step++) {
+          c.beginPath();
+          for (let i = 0; i < 180; i++) {
+            if ((i % 5 === 0) !== !!step) continue;
+            const a = (i / 180 - 0.25) * TAU, dx = Math.cos(a) * R, dy = Math.sin(a) * R;
+            c.moveTo(cx + dx * 1.015, cy + dy * 1.015);
+            c.lineTo(cx + dx * (step ? 1.06 : 1.032), cy + dy * (step ? 1.06 : 1.032));
+            if (i % 15 === 0) {
+              c.moveTo(cx, cy); c.lineTo(cx + dx, cy + dy);
+              if (W > H * 1.65 || Math.abs(dx) < R * 0.8) c.fillText(String(i * 2).padStart(3, "0") + "°", cx + dx * 1.14, cy + dy * 1.14 + fs * 0.31);
+            }
+          }
+          c.lineWidth = U; c.strokeStyle = rgba(PAL.accent, step ? 0.24 : 0.5); c.stroke();
+        }
+        c.setLineDash([2 * U, 5 * U]);
+        for (let i = 1; i < 6; i += 2) ring(c, cx, cy, R * i / 6, PAL.ice, 0.24);
+        c.setLineDash([]);
+        c.textAlign = "left";
+        for (const ms of [0.01, 0.1, 1, 10]) {
+          const r = rOf(ms) * R;
+          ring(c, cx, cy, r, PAL.ice, 0.32);
+          c.fillText(ms + " ms", cx + fs * 0.4, cy - r - fs * 0.24);
+        }
+
+        // Continuous phosphor decay behind the sweep, even in reverse.
         c.globalCompositeOperation = glow();
-        for (let i = 0; i < 24; i++) {
-          const a0 = ang - (i + 1) * 0.035, a1 = ang - i * 0.035;
-          c.fillStyle = rgba(PAL.accent, 0.16 * (1 - i / 24));
-          c.beginPath(); c.moveTo(cx, cy); c.arc(cx, cy, R, a0, a1); c.closePath(); c.fill();
+        const wedge = c.createConicGradient(ang, cx, cy);
+        for (const k of [0, 0.08, 0.25, 0.55, 1]) {
+          wedge.addColorStop(delta < 0 ? k : 1 - k, rgba(PAL.accent, 0.4 * Math.exp(-k * 8)));
         }
-        c.strokeStyle = rgba(PAL.accent, 0.9); c.lineWidth = 1.5 * DPR;
-        c.beginPath(); c.moveTo(cx, cy); c.lineTo(cx + Math.cos(ang) * R, cy + Math.sin(ang) * R); c.stroke();
+        c.fillStyle = wedge; c.beginPath(); c.arc(cx, cy, R, 0, TAU); c.fill();
+        const x = cx + Math.cos(ang) * R, y = cy + Math.sin(ang) * R;
+        c.strokeStyle = rgba(PAL.accent, 0.95); c.lineWidth = 2 * U;
+        c.beginPath(); c.moveTo(cx, cy); c.lineTo(x, y); c.stroke();
+        halo(c, PAL.accent, x, y, 28 * U, 0.9);
+        dot(c, x, y, 3 * U, PAL.bright, 1);
         for (const g of ghosts) {
-          if (passed(g.a)) g.lit = Math.random() < 0.35 ? rand(0.2, 0.5) : 0;
-          g.lit *= Math.exp(-dt * 0.9);
-          if (g.lit > 0.02) { c.fillStyle = rgba(PAL.dim, g.lit); c.beginPath(); c.arc(cx + Math.cos(g.a) * g.r * R, cy + Math.sin(g.a) * g.r * R, 1.5 * DPR, 0, TAU); c.fill(); }
+          if (passed(g.a)) g.lit = rand(0.15, 0.55);
+          g.lit *= Math.exp(-dt * 0.8);
+          if (g.lit > 0.025) dot(c, cx + Math.cos(g.a) * g.r * R, cy + Math.sin(g.a) * g.r * R, U * 1.45, PAL.ice, g.lit);
         }
-        const list = STATS && STATS.containers && Array.isArray(STATS.containers.list) ? STATS.containers.list : [];
-        c.font = `${12 * DPR}px ${FONT}`;
-        for (const h of list) {
-          const a = (hash(h.name || h.host || "") % 3600) / 3600 * TAU;
-          const r = rOf(h.ms) * R;
-          const x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
-          const key = h.host || h.name;
-          let L = lit.get(key) || 0;
-          if (passed(a)) L = 1;
-          L *= Math.exp(-dt * 0.45); lit.set(key, L);
-          const down = h.up === false;
-          const col = down ? PAL.crit : h.up == null ? PAL.dim : PAL.good;
-          const b = down ? 0.5 + 0.5 * Math.abs(Math.sin(t * 4)) : 0.25 + 0.75 * L;
-          c.fillStyle = rgba(col, 0.25 * b); c.beginPath(); c.arc(x, y, 10 * DPR * (0.6 + L), 0, TAU); c.fill();
-          c.fillStyle = rgba(col, b); c.beginPath(); c.arc(x, y, 3.2 * DPR, 0, TAU); c.fill();
-          c.fillStyle = rgba(mix(col, PAL.fg, 0.4), 0.35 + 0.65 * b);
-          c.fillText(`${h.name}${h.ms != null ? ` ${h.ms < 1 ? h.ms.toFixed(2) : h.ms.toFixed(0)}ms` : down ? " DOWN" : ""}`, x + 8 * DPR, y + 4 * DPR);
+        left.length = right.length = 0;
+        for (const h of hosts()) {
+          const key = h.name || h.host;
+          let p = lit.get(key);
+          if (!p) {
+            p = { a: (hash(key) % 3600) / 3600 * TAU, lit: 0, r: rOf(h.ms) };
+            lit.set(key, p);
+          }
+          p.host = h;
+          p.r = lerp(p.r, rOf(h.ms), 1 - Math.exp(-dt * 5));
+          p.x = cx + Math.cos(p.a) * p.r * R; p.y = cy + Math.sin(p.a) * p.r * R;
+          p.lit = passed(p.a) ? 1 : p.lit * Math.exp(-dt * 0.64);
+          const down = h.up === false, brightness = down ? 0.68 + 0.32 * Math.sin(t * 4) : 0.76 + 0.24 * p.lit;
+          p.col = down ? PAL.crit : h.up == null ? PAL.dim : PAL.good;
+          halo(c, p.col, p.x, p.y, (21 + 22 * p.lit) * U, brightness * 0.76);
+          if (p.lit > 0.25) ring(c, p.x, p.y, (8 + 42 * (1 - p.lit)) * U, p.col, p.lit ** 2);
+          if (down) ring(c, p.x, p.y, 9 * U, p.col, brightness, 1.5);
+          dot(c, p.x, p.y, 4.2 * U, p.col, brightness);
+          (p.x < cx ? left : right).push(p);
         }
         c.globalCompositeOperation = "source-over";
+        annotate(c, left, -1); annotate(c, right, 1);
       },
       hud() {
-        const list = STATS && STATS.containers && Array.isArray(STATS.containers.list) ? STATS.containers.list : [];
-        const down = list.filter((h) => h.up === false).length;
-        return `<div class="amb-title">SONAR</div><div class="amb-sub">${list.length ? `${list.length} contacts · ${down ? `${down} DOWN` : "all responding"} · range = ping latency` : "no watched hosts — add some under Settings → Containers"}</div><div class="amb-sub">drag around the scope to spin it</div>`;
+        const list = hosts(), down = list.filter((h) => h.up === false).length;
+        return `${heading("SONAR")}<div class="amb-sub">${list.length ? `${list.length} contacts · ${down} down` : "No watched hosts"}</div>
+          <div class="amb-sub">${list.length ? "Range · Ping latency" : "Settings → Containers"}</div>
+          <div class="amb-hint">Drag to spin · Tap to accelerate</div>`;
       },
     };
   })();
@@ -734,7 +1012,7 @@
   // names and watched host names, so the noise is this machine.
   // ══════════════════════════════════════════════════════════════
   const cipher = (() => {
-    const GLYPHS = "ｱｲｳｴｵｶｷｸｹｺｻｼｽｾｿﾀﾁﾂﾃﾄﾅﾆﾇﾈﾉﾊﾋﾌﾍﾎﾏﾐﾑﾒﾓﾔﾕﾖﾗﾘﾙﾚﾛﾜﾝ0123456789ABCDEF:<>=+*";
+    const GLYPHS = "0123456789ABCDEFZXVYHΛΨΣΔΩπμλΓΦ:<>=+*%#?{}[]";
     let cols = [], fs = 18, wind = 0, windX = -1;
     const words = () => {
       const w = [];
@@ -743,41 +1021,84 @@
       if (STATS && STATS.host) w.push(String(STATS.host).toUpperCase());
       return w.length ? w : ["VIGOSK"];
     };
-    const reset = (col, top) => {
-      col.y = top ? rand(-H, 0) : rand(-H * 0.5, H); col.sp = rand(8, 22); col.acc = 0;
-      col.word = Math.random() < 0.14 ? (() => { const w = words(); return w[(Math.random() * w.length) | 0]; })() : null; col.wi = 0;
-    };
+    function decode(col) {
+      const names = words();
+      col.word = names[(Math.random() * names.length) | 0].slice(0, 24);
+      col.start = Math.max(0, Math.floor(col.y));
+      col.len = Math.max(col.len, col.word.length + 4);
+    }
+    function reset(col, top) {
+      col.y = top ? rand(-8, 0) : rand(-3, H / col.size + 6);
+      col.sp = col.far ? rand(4, 10) : rand(8, 21);
+      col.len = Math.floor(rand(10, 26)); col.seed = Math.floor(rand(0, 65535));
+      col.word = null;
+      if (!col.far && Math.random() < 0.32) {
+        decode(col);
+        if (top) col.start = Math.floor(rand(0, Math.max(1, H / fs - col.word.length)));
+      }
+    }
     return {
-      label: "CIPHER", trails: true,
+      label: "CIPHER",
       init(w) {
-        fs = Math.round(17 * DPR);
-        cols = Array.from({ length: Math.ceil(w / fs) }, () => { const c = {}; reset(c, false); return c; });
+        fs = Math.max(Math.round(18 * U), Math.round(13 * DPR));
+        // Pre-render both sizes and their fade ramps. A stable sequence
+        // per column keeps letters in place as the head descends.
+        cols = [];
+        for (const far of [true, false]) {
+          const size = far ? Math.round(fs * 0.62) : fs;
+          const atlas = document.createElement("canvas");
+          atlas.width = GLYPHS.length * size; atlas.height = 24 * size;
+          const b = atlas.getContext("2d");
+          b.font = `${size * 0.93}px ${FONT}`; b.textAlign = "center";
+          for (let row = 0; row < 24; row++) {
+            b.fillStyle = rgba(row ? PAL.accent : PAL.bright, (far ? 0.24 : 1) * (1 - row / 24) ** 1.7);
+            for (let i = 0; i < GLYPHS.length; i++) b.fillText(GLYPHS[i], (i + 0.5) * size, size * (row + 0.84));
+          }
+          for (let x = size / 2; x < w; x += size) {
+            const col = { size, x, far, atlas };
+            reset(col, false); cols.push(col);
+          }
+        }
       },
       stir(x, y, vx) { windX = x; wind = clamp(vx / W, -3, 3); },
-      tap(x) { const i = Math.floor(x / fs); if (cols[i]) { cols[i].word = (() => { const w = words(); return w[(Math.random() * w.length) | 0]; })(); cols[i].wi = 0; cols[i].sp = 30; } },
-      frame(c, dt) {
-        wind *= Math.exp(-dt * 2);
-        c.fillStyle = rgba(PAL.bg, PAL.light ? 0.07 : 0.04); c.fillRect(0, 0, W, H);
-        c.font = `${fs}px ${FONT}`; c.textAlign = "center";
-        cols.forEach((col, i) => {
-          const near = windX >= 0 ? Math.exp(-((((i + 0.5) * fs - windX) / (W * 0.12)) ** 2)) : 0;
-          col.acc += dt * col.sp * (1 + Math.abs(wind) * near * 3);
-          while (col.acc >= 1) {
-            col.acc--;
-            col.y += fs;
-            const isWord = col.word && col.wi < col.word.length;
-            const ch = isWord ? col.word[col.wi++] : GLYPHS[(Math.random() * GLYPHS.length) | 0];
-            const x = (i + 0.5) * fs + wind * near * fs * 0.6;
-            c.fillStyle = rgba(isWord ? PAL.warn : PAL.bright, 0.95);
-            c.fillText(ch, x, col.y);
-            // Re-tint the previous glyph so only the head stays white.
-            if (!isWord) { c.fillStyle = rgba(PAL.bg, 0.7); c.fillRect(x - fs / 2, col.y - fs * 1.85, fs, fs * 1.1); c.fillStyle = rgba(PAL.accent, 0.95); c.fillText(GLYPHS[(Math.random() * GLYPHS.length) | 0], x, col.y - fs); }
-            if (col.y > H + fs * 4 && Math.random() < 0.08) reset(col, true);
-          }
-        });
-        c.textAlign = "start";
+      tap(x, y) {
+        for (const col of cols) if (!col.far && Math.abs(col.x - x) <= fs * 0.5) {
+          col.y = y / fs; decode(col); col.sp = 14;
+        }
       },
-      hud: () => `<div class="amb-title">CIPHER</div><div class="amb-sub">gold columns spell live process + host names · drag for wind · tap to decode</div>`,
+      frame(c, dt) {
+        clear(c);
+        wind *= Math.exp(-dt * 2);
+        c.font = `bold ${fs * 0.94}px ${FONT}`; c.textAlign = "center";
+        c.fillStyle = rgba(PAL.warn, 1);
+        for (const col of cols) {
+          const near = windX >= 0 ? Math.exp(-(((col.x - windX) / (W * 0.12)) ** 2)) : 0;
+          col.y += dt * col.sp * (1 + Math.abs(wind) * near * 2);
+          const { size, far, word } = col, head = Math.floor(col.y);
+          if (head > H / size + col.len) { reset(col, true); continue; }
+          const x = col.x + Math.round(wind * near * size * 0.85);
+          if (!far && head >= 0) {
+            const decoding = word && head >= col.start && head < col.start + word.length;
+            halo(c, decoding ? PAL.warn : PAL.accent, x, col.y * size, size * 2.1, 0.44);
+          }
+          for (let i = 0; i < col.len; i++) {
+            const row = head - i;
+            if (row < 0) break;
+            if (row * size > H) continue;
+            const wi = row - col.start;
+            if (word && wi >= 0 && wi < word.length) {
+              c.globalAlpha = Math.min(1, (col.len - i) * 0.24);
+              c.fillText(word[wi], x, (row + 0.84) * size); c.globalAlpha = 1;
+            } else {
+              const code = Math.imul(row + col.seed, 2654435761) >>> 16;
+              const shade = Math.floor(24 * i / col.len);
+              c.drawImage(col.atlas, (code % GLYPHS.length) * size, shade * size, size, size, x - size / 2, row * size, size, size);
+            }
+          }
+        }
+      },
+      hud: () => `${heading("CIPHER")}<div class="amb-sub">Process and host names</div>
+        <div class="amb-hint">Drag for wind · Tap to decode</div>`,
     };
   })();
 
@@ -788,38 +1109,58 @@
   let sceneId = (() => {
     try {
       const q = new URLSearchParams(location.search).get("scene");
-      if (q && SCENES[q]) return q;
+      if (ORDER.includes(q)) return q;
       const s = localStorage.getItem("kiosk.ambient.scene");
-      return SCENES[s] ? s : "neural";
+      return ORDER.includes(s) ? s : "neural";
     } catch (e) { return "neural"; }
   })();
   let auto = (() => { try { return localStorage.getItem("kiosk.ambient.auto") === "1"; } catch (e) { return false; } })();
   let scene = SCENES[sceneId];
-  let active = false, raf = 0, last = 0, fade = 1, lastSwitch = performance.now(), hudAt = 0, dockTimer = 0;
+  let lastHud = "";
+  let active = false, raf = 0, last = 0, lastSwitch = performance.now(), hudAt = 0, dockTimer = 0;
 
   function sceneCall(fn, ...a) { if (scene && typeof scene[fn] === "function") return scene[fn](...a); }
 
   function resize() {
-    DPR = Math.min(window.devicePixelRatio || 1, 1.5);
     const r = root.getBoundingClientRect();
+    // A native 4K panel already has enough pixels for the finest lines.
+    DPR = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(3840 * 2160 / (r.width * r.height)));
     W = Math.max(1, Math.round(r.width * DPR)); H = Math.max(1, Math.round(r.height * DPR));
+    U = Math.max(0.7 * DPR, Math.min(W, H) / 950);
     canvas.width = W; canvas.height = H;
-    ctx.fillStyle = rgba(PAL.bg || [0, 0, 0], 1); ctx.fillRect(0, 0, W, H);
+    clear(ctx);
     for (const s of Object.values(SCENES)) s._sized = false;
     scene.init(W, H); scene._sized = true;
+    hudAt = 0;
+  }
+
+  // Crossfade a still of the outgoing scene. Only the new scene runs,
+  // and the transition never gets painted into particle trails.
+  let still = null;
+  function crossfade() {
+    if (still) still.remove();
+    const img = document.createElement("canvas");
+    img.width = W; img.height = H; img.className = "amb-still";
+    img.getContext("2d").drawImage(canvas, 0, 0);
+    canvas.after(img); still = img;
+    img.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 650, easing: "ease-in-out", fill: "forwards" }).onfinish = () => {
+      img.remove();
+      if (still === img) still = null;
+    };
   }
 
   function setScene(id, opts) {
-    if (!SCENES[id]) return;
-    if (active) sceneCall("leave");
+    if (!ORDER.includes(id)) return;
+    if (active) { crossfade(); sceneCall("leave"); }
     sceneId = id; scene = SCENES[id];
     try { localStorage.setItem("kiosk.ambient.scene", id); } catch (e) {}
     if (active) {
       if (!scene._sized) { scene.init(W, H); scene._sized = true; }
-      ctx.fillStyle = rgba(PAL.bg, 1); ctx.fillRect(0, 0, W, H);
+      clear(ctx);
       sceneCall("enter");
+      hudEl.animate([{ opacity: 0 }, { opacity: 1 }], 500);
     }
-    fade = 1; lastSwitch = performance.now(); hudAt = 0;
+    lastSwitch = performance.now(); hudAt = 0;
     renderDock();
     if (!opts || !opts.quiet) showDock();
   }
@@ -827,12 +1168,15 @@
 
   function loop(now) {
     raf = requestAnimationFrame(loop);
-    const dt = Math.min(0.05, (now - last) / 1000 || 0.016);
+    const dt = clamp((now - last) / 1000, 0.001, 0.05);
     last = now;
     if (auto && now - lastSwitch > AUTO_MS) step(1);
-    scene.frame(ctx, dt, now / 1000);
-    if (fade > 0) { fade = Math.max(0, fade - dt * 1.6); ctx.fillStyle = rgba(PAL.bg, fade); ctx.fillRect(0, 0, W, H); }
-    if (now - hudAt > 1000 && hudEl) { hudAt = now; hudEl.innerHTML = scene.hud ? scene.hud() : ""; }
+    ctx.save(); scene.frame(ctx, dt, now / 1000); ctx.restore();
+    if (!hudAt || now - hudAt > 1000) {
+      hudAt = now;
+      const content = scene.hud();
+      if (content !== lastHud) { hudEl.innerHTML = content; lastHud = content; }
+    }
   }
 
   function sync() {
@@ -840,7 +1184,7 @@
     if (want === active) return;
     active = want;
     if (active) {
-      readPalette(); resize(); sceneCall("enter"); fade = 1; last = performance.now();
+      readPalette(); resize(); sceneCall("enter"); lastSwitch = last = performance.now();
       raf = requestAnimationFrame(loop); renderDock(); showDock();
     } else {
       cancelAnimationFrame(raf); raf = 0; sceneCall("leave");
@@ -850,6 +1194,7 @@
   // ── Dock: scene chips that fade out when idle ───────────────────
   function renderDock() {
     if (!dockEl) return;
+    root.dataset.scene = sceneId;
     dockEl.innerHTML = ORDER.map((id) => `<button class="amb-chip${id === sceneId ? " on" : ""}" data-scene="${id}">${SCENES[id].label}</button>`).join("")
       + `<button class="amb-chip amb-auto${auto ? " on" : ""}" data-amb-action="auto" title="Rotate scenes every 5 minutes">↻ AUTO</button>`
       + `<button class="amb-chip" data-amb-action="settings" title="Settings">⚙</button>`;
@@ -871,7 +1216,7 @@
       const cfg = await (await fetch("api/config", { cache: "no-store" })).json();
       cfg.threats = { enabled: true };
       await fetch("api/config", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(cfg) });
-      sceneCall("enter");
+      if (active && scene === threats) sceneCall("enter");
     } catch (e) { /* stays simulated */ }
   }
 
@@ -927,7 +1272,7 @@
   });
 
   new MutationObserver((muts) => {
-    if (muts.some((m) => m.attributeName === "data-theme") && active) { readPalette(); fade = 0.6; }
+    if (muts.some((m) => m.attributeName === "data-theme") && active) { readPalette(); resize(); }
     sync();
   }).observe(html, { attributes: true, attributeFilter: ["data-layout", "data-theme"] });
   document.addEventListener("visibilitychange", sync);

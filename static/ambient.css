@@ -19,73 +19,130 @@
 }
 #ambient-canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: crosshair; }
 
-/* ── HUD (top-left) ─────────────────────────────────────────────── */
-.amb-hud {
-  position: absolute; left: clamp(10px, 2.2vw, 36px); top: clamp(8px, 2vh, 30px);
-  max-width: min(46ch, 44vw);
-  color: var(--fg); font-size: clamp(10px, 1.05vw + 0.3vh, 16px);
-  line-height: 1.45; pointer-events: none;
-  text-shadow: 0 0 6px var(--bg), 0 0 2px var(--bg);
-}
-.amb-hud button { pointer-events: auto; }
-.amb-title {
-  display: flex; align-items: center; gap: 0.8em; flex-wrap: wrap;
-  color: var(--accent); font-weight: 700; letter-spacing: 0.25em;
-  font-size: clamp(13px, 1.5vw + 0.4vh, 26px);
-}
-.amb-sub, .amb-dim { color: var(--dim); }
-.amb-badge {
-  font-size: 0.55em; letter-spacing: 0.15em; padding: 0.2em 0.6em;
-  border: 1px solid var(--dim); color: var(--dim); border-radius: 2px;
-  background: transparent; font-family: inherit; font-weight: 700;
-}
-.amb-badge.live { color: var(--crit); border-color: var(--crit); animation: amb-blink 1.6s steps(2) infinite; }
-.amb-badge.sim { color: var(--warn); border-color: var(--warn); cursor: pointer; }
-@keyframes amb-blink { 50% { opacity: 0.45; } }
+.amb-still { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 
-.amb-legend { display: flex; flex-wrap: wrap; gap: 0.3em 1em; margin: 0.5em 0; font-size: 0.85em; }
-.amb-kind { display: inline-flex; align-items: center; gap: 0.4em; color: var(--fg); }
-.amb-kind i { width: 0.7em; height: 0.7em; border-radius: 50%; display: inline-block; }
-.amb-top { margin: 0.4em 0 0.6em; font-size: 0.85em; width: min(24ch, 100%); }
-.amb-row { display: grid; grid-template-columns: 2.6ch 1fr 4ch; gap: 0.6em; align-items: center; }
-.amb-row span:last-child { text-align: right; color: var(--dim); }
-.amb-bar { height: 0.45em; background: var(--grid); border-radius: 1px; overflow: hidden; }
+/* ── HUD (top-left) ─────────────────────────────────────────────── */
+.layout-ambient {
+  --amb-x: clamp(16px, 2.6vw, 100px);
+  --amb-y: clamp(14px, 3.4vh, 76px);
+  --amb-muted: color-mix(in srgb, var(--fg) 62%, var(--dim));
+  --amb-line: color-mix(in srgb, var(--accent) 28%, var(--bg));
+}
+.amb-hud {
+  position: absolute; left: var(--amb-x); top: var(--amb-y);
+  max-width: 62vw; pointer-events: none;
+  color: var(--fg); font-size: clamp(11px, 1.55vmin, 32px);
+  font-variant-numeric: tabular-nums; line-height: 1.55;
+  text-shadow: 0 0 6px var(--bg), 0 1px 2px var(--bg) !important;
+}
+.layout-ambient:is([data-scene="flow"], [data-scene="warp"], [data-scene="cipher"]) .amb-hud::before {
+  content: ""; position: absolute; pointer-events: none;
+  inset: calc(-1 * var(--amb-y)) -11em -6em calc(-1 * var(--amb-x));
+  background: radial-gradient(ellipse at top left, var(--bg) 22%, color-mix(in srgb, var(--bg) 86%, transparent) 45%, transparent 74%);
+}
+.amb-title, .amb-index, .amb-sub { position: relative; }
+.amb-hud button { pointer-events: auto; }
+.amb-index, .amb-cap {
+  font-size: 0.8em; font-weight: 700; letter-spacing: 0.16em; color: var(--accent);
+}
+.amb-index { display: flex; align-items: center; gap: 0.8em; }
+.amb-index::before {
+  content: ""; width: 1.9em; height: 0.7em; transform: skew(-25deg);
+  background: repeating-linear-gradient(90deg, var(--accent) 0 20%, transparent 20% 35%);
+}
+.amb-title {
+  display: flex; align-items: center; gap: 0.65em; flex-wrap: wrap;
+  color: var(--fg-bright); font-weight: 700; letter-spacing: 0.19em;
+  font-size: 2em; line-height: 1.25; margin: 0.18em 0 0.28em;
+}
+.amb-sub, .amb-dim, .amb-foot { color: var(--amb-muted); }
+.amb-hint {
+  position: fixed; bottom: clamp(10px, 1.8vh, 42px); left: 0; width: 100%;
+  text-align: center; color: var(--fg); font-size: 0.9em; letter-spacing: 0.04em;
+  opacity: 0; transition: opacity 0.5s;
+}
+.amb-awake .amb-hint { opacity: 1; }
+.amb-badge {
+  font-size: 0.41em; letter-spacing: 0.1em; padding: 0.32em 0.65em;
+  border: 1px solid currentColor; color: var(--amb-muted); border-radius: 3px;
+  background: var(--bg); font-family: inherit; font-weight: 700;
+}
+.amb-badge.live { color: var(--good); }
+.amb-badge.live::before { content: "● "; animation: amb-blink 2s ease-in-out infinite; }
+.amb-badge.sim { color: var(--warn); cursor: pointer; }
+@keyframes amb-blink { 50% { opacity: 0.35; } }
+
+.amb-count { position: fixed; top: var(--amb-y); right: var(--amb-x); text-align: right; }
+.amb-count b { color: var(--fg-bright); font-size: 2.25em; line-height: 1.3; }
+.amb-legend {
+  position: absolute; left: 0; width: calc(100vw - 2 * var(--amb-x));
+  display: flex; flex-wrap: wrap; gap: 0.3em 1.4em; font-size: 0.94em;
+}
+.amb-kind { display: inline-flex; align-items: center; gap: 0.5em; }
+.amb-kind i { width: 0.6em; height: 0.6em; border-radius: 50%; }
+.amb-top, .amb-ticker {
+  position: fixed; bottom: calc(var(--amb-y) + 1.35em); font-size: 0.9em;
+  background: radial-gradient(ellipse closest-side, var(--bg), transparent 180%);
+  transition: opacity 0.4s;
+}
+.amb-top {
+  right: var(--amb-x); width: min(41ch, 40vw);
+  display: grid; grid-template-columns: 1fr 1fr; gap: 0 1.5em;
+}
+.amb-top .amb-cap { grid-column: 1 / -1; }
+.amb-row { display: grid; grid-template-columns: 2.3ch 1fr 4ch; gap: 0.5em; align-items: center; }
+.amb-row span:last-child { text-align: right; color: var(--amb-muted); }
+.amb-bar { height: 0.35em; background: var(--grid); }
 .amb-bar i { display: block; height: 100%; background: var(--accent); }
-.amb-ticker { font-size: 0.8em; }
-.amb-tick { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; opacity: 0.92; }
-.amb-tick:nth-child(n+4) { opacity: 0.6; }
-.amb-tick:nth-child(n+6) { opacity: 0.35; }
+.amb-ticker { left: var(--amb-x); max-width: 51vw; }
+.amb-tick { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.amb-tick b { display: inline-block; min-width: 6ch; }
+.amb-tick:last-child { opacity: 0.7; }
 .amb-foot {
-  position: fixed; left: clamp(10px, 2.2vw, 36px); right: clamp(10px, 2.2vw, 36px);
-  bottom: clamp(6px, 1.2vh, 16px); font-size: clamp(9px, 0.7vw, 12px); color: var(--dim);
-  opacity: 0.7; text-align: right;
+  position: fixed; left: var(--amb-x); right: var(--amb-x);
+  bottom: 1vh; font-size: max(9px, 0.76em); text-align: right;
 }
 
 /* ── Scene dock (bottom-centre) — fades out when idle ───────────── */
 .amb-dock {
-  position: absolute; left: 50%; bottom: clamp(26px, 5vh, 60px); transform: translateX(-50%);
-  display: flex; flex-wrap: wrap; justify-content: center; gap: clamp(4px, 0.6vw, 10px);
-  max-width: 94vw;
-  opacity: 0; pointer-events: none; transition: opacity 0.6s ease;
+  position: absolute; left: 50%; bottom: max(34px, 5.5vh); transform: translateX(-50%);
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 0.32em;
+  width: max-content; max-width: 94vw; padding: 0.36em;
+  font-size: clamp(10px, 1.4vmin, 28px);
+  background: var(--panel); border: 1px solid var(--amb-line); border-radius: 0.55em;
+  box-shadow: 0 0.6em 2em color-mix(in srgb, var(--bg) 80%, transparent);
+  opacity: 0; pointer-events: none; transition: opacity 0.55s ease;
 }
 .layout-ambient.amb-awake .amb-dock { opacity: 1; pointer-events: auto; }
 .amb-chip {
-  font-family: inherit; font-weight: 700; letter-spacing: 0.15em;
-  font-size: clamp(10px, 0.9vw + 0.2vh, 14px);
-  padding: clamp(6px, 0.9vh, 10px) clamp(9px, 1.1vw, 16px);
-  min-height: 34px;              /* finger-sized on touch panels */
-  color: var(--dim); background: var(--panel);
-  border: 1px solid var(--grid); border-radius: 2px; cursor: pointer;
-  touch-action: manipulation;
+  font: inherit; font-weight: 700; letter-spacing: 0.1em;
+  padding: 0.75em 1em; min-height: 36px;
+  color: var(--amb-muted); background: transparent;
+  border: 0; border-radius: 0.28em; cursor: pointer; touch-action: manipulation;
 }
-.amb-chip.on { color: var(--bg); background: var(--accent); border-color: var(--accent); }
+.amb-chip:hover { background: var(--grid); color: var(--fg); }
+.amb-chip.on { color: var(--bg); background: var(--accent); }
 .amb-chip:active { transform: scale(0.95); }
-
-/* Narrow / short screens: keep the art, trim the chrome. */
-@media (max-width: 720px), (max-height: 480px) {
-  .amb-hud { max-width: 70vw; }
-  .amb-top, .amb-tick:nth-child(n+4) { display: none; }
+.amb-auto { border-left: 1px solid var(--amb-line); }
+/* Give the dock the bottom row while it's open on smaller screens. */
+@media (max-width: 1100px), (max-aspect-ratio: 3/2) {
+  .amb-awake .amb-top, .amb-awake .amb-ticker { opacity: 0; }
+}
+@media (max-width: 720px), (max-height: 560px) {
+  .amb-chip { padding: 0.6em 0.7em; }
+  .amb-title { font-size: 1.7em; }
+  .amb-badge { font-size: 0.5em; }
+  .amb-legend { gap: 0.25em 0.9em; }
+  .amb-ticker, .amb-top { font-size: 1em; }
   .amb-foot { text-align: left; }
+}
+@media (orientation: portrait) {
+  .amb-hud { font-size: clamp(12px, 2.2vw, 34px); }
+  .amb-top, .amb-ticker { bottom: 10vh; }
+  .amb-ticker { max-width: 92vw; }
+  .amb-top { bottom: calc(10vh + 8em); width: 65vw; left: var(--amb-x); }
+  .amb-foot { bottom: 3vh; }
+  .amb-dock { font-size: clamp(10px, 1.8vw, 26px); display: grid; grid-template-columns: repeat(4, 1fr); }
 }
 
 /* ── Layout-picker preview ─────────────────────────────────────── */

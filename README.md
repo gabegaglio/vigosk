@@ -186,12 +186,12 @@ Ten built-in layouts, switch with `1`–`9`, `0` or the picker (`L`).
 
 | Scene | What it is |
 | ----- | ---------- |
-| **NEURAL** | a brain built from ~300 graph nodes, Obsidian-style. Synapses fire along the edges and cascade, with the firing rate tied to CPU load; dragging pushes the nodes through a small fluid field. Tap to fire a node. |
-| **THREATS** | a dot-matrix world map of attack origins, heat building where reports cluster, colour-coded by service (SSH / MAIL / WEB / BOT) with a live ticker and top-origins list. Real data when the [threat feed](#runtime-settings-kiosk-settings--s) is on (global targets are illustrative cloud regions; local fail2ban bans hit HOME); a clearly-labelled simulation otherwise. |
+| **NEURAL** | an Obsidian-style brain graph of 380 nodes. Hover to highlight connections, drag through the fluid field or tap to fire a cascade. CPU load sets the firing rate. |
+| **THREATS** | a dot-matrix world map with service-coloured arcs, hotspots and a ticker. With the [threat feed](#runtime-settings-kiosk-settings--s) on, recent reports replay between updates without increasing the hourly total. Global targets are illustrative cloud regions. Local fail2ban bans land on HOME when configured. The simulation is clearly labelled. |
 | **FLOW** | an aurora of particles riding a curl-noise field. Drag to swirl, tap to burst. |
-| **WARP** | a starfield whose speed is this machine's network throughput. Drag to steer. |
-| **SONAR** | a radar sweep over your watched containers: bearing is fixed per host, range is ping latency, down hosts blink red. |
-| **CIPHER** | digital rain where the gold columns spell live process and host names. |
+| **WARP** | a flight through a nebula. Network throughput sets the speed. Drag to steer or tap to boost. |
+| **SONAR** | a radar sweep over watched containers. Bearing is fixed per host, range shows ping latency and down hosts pulse. Drag to spin the sweep. |
+| **CIPHER** | layers of digital rain with live process and host names in highlighted columns. Tap a column to decode it. |
 
 Pick **↻ AUTO** in the dock (or press `R`) to rotate scenes every five minutes. Open a scene directly with `?layout=ambient&scene=threats`.
 
