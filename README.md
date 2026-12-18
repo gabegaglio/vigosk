@@ -205,7 +205,7 @@ Ten built-in layouts, switch with `1`–`9`, `0` or the picker (`L`).
 
 ![hub · fleet layout](docs/screenshots/hub-fleet.png)
 
-**ambient** — full-screen generative scenes for a screen nobody is reading: tap the screen for the scene dock, or use `←` `→`. Drag a finger (or move the mouse) through any scene to stir it. Every scene draws in the active theme's colours and scales to the screen it's on.
+**ambient** — full-screen generative scenes for a screen nobody is reading: press and hold anywhere for the scene bar, or use `←` `→` (taps, drags and pinches always go to the scene, so the bar never gets in the way). Drag a finger (or move the mouse) through any scene to stir it; tap a process to inspect it. Every scene draws in the active theme's colours and scales to the screen it's on.
 
 ![ambient — NEURAL: each process is a section of the brain, coloured by CPU](docs/screenshots/ambient-neural.png)
 
@@ -225,7 +225,7 @@ Process scenes read `/api/procs` (per-name groups from the same process sampler 
 
 ![ambient — TESSERACT: every process in a 4D hypercube](docs/screenshots/ambient-tesseract.png)
 
-Pick **↻ AUTO** in the dock (or press `R`) to rotate through all scenes. Tap the interval chip to choose 1, 2, 5, 10, 15, 30 or 60 minutes. Open a scene directly with `?layout=ambient&scene=threats`. The layout is saved. To save the scene for future visits without the query, select it in the dock.
+To rotate through all scenes, set **Settings → SCENE ROTATION** (tap to cycle OFF → every 1, 2, 5, 10, 15, 30 or 60 minutes), or press `R` to toggle it. Open a scene directly with `?layout=ambient&scene=threats`. The layout is saved. To save the scene for future visits without the query, select it in the scene bar.
 
 Default, gauges, heatmap and flowstrip each have their own widget settings (`W`). Reset them with the `↻` on the layout swatch (`L`) or in the Widgets modal.
 

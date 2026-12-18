@@ -121,11 +121,11 @@ before changing `localStorage`. Set keys there and reload, or use the UI.
 - `kiosk.theme` — see `THEMES` in `static/app.js` (e-ink is `eink`).
   `kiosk.tempUnit` (`C`/`F`) controls hardware temperatures separately.
 - `kiosk.ambient.scene` — `neural threats flow signal tesseract sonar cipher`.
-  `←`/`→` or the dock save a choice. `?layout=ambient&scene=sonar` saves
+  `←`/`→` or the scene bar (press and hold the screen) save a choice. `?layout=ambient&scene=sonar` saves
   the layout but only overrides the scene on load. Remove query overrides
   when testing saved defaults.
 - `R` toggles rotation through all scenes (`kiosk.ambient.auto`, `"1"` on, `"0"` off).
-  The interval chip sets `kiosk.ambient.autoMin` (1, 2, 5, 10, 15, 30 or 60,
+  Settings → SCENE ROTATION sets `kiosk.ambient.autoMin` (1, 2, 5, 10, 15, 30 or 60,
   default 5). Rotating a subset requires a code change.
 
 `vigosk --kiosk` uses `${TMPDIR:-/tmp}/vigosk-kiosk-profile`, which can be

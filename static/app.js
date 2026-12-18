@@ -1093,6 +1093,8 @@ function openSettingsModal() {
   if (valTheme)  valTheme.textContent  = THEME_LABELS[currentTheme] || "—";
   if (valGraph)  valGraph.textContent  = GRAPH_LABELS[currentGraphStyle] || "—";
   if (valTemp)   valTemp.textContent   = "°" + currentTempUnit;
+  const valRot = document.getElementById("settings-ambrot-value");
+  if (valRot && window.__ambientRotation) valRot.textContent = window.__ambientRotation.label();
   if (valLayout && typeof window.__kioskCurrentLayoutLabel === "function") {
     valLayout.textContent = window.__kioskCurrentLayoutLabel() || "—";
   }
@@ -1167,6 +1169,12 @@ _wireInlineSettingsBtn("settings-theme-btn", () => cycleTheme(+1));
 // TEMP UNIT row toggles °C ↔ °F inline — applied everywhere on the
 // next tick since every temperature renders through fmtTemp().
 _wireInlineSettingsBtn("settings-temp-btn", () => cycleTempUnit());
+// SCENE ROTATION row cycles the AMBIENT layout's auto-rotate:
+// OFF → every 1 … 60 min → OFF (state lives in ambient.js).
+_wireInlineSettingsBtn("settings-ambrot-btn", () => {
+  const el = document.getElementById("settings-ambrot-value");
+  if (window.__ambientRotation && el) el.textContent = window.__ambientRotation.cycle();
+});
 
 // X close on the settings modal — single tap fully dismisses settings,
 // no chained reopen. Background tap still works (existing handler).

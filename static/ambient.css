@@ -123,7 +123,6 @@
 .amb-chip:hover { background: var(--grid); color: var(--fg); }
 .amb-chip.on { color: var(--bg); background: var(--accent); }
 .amb-chip:active { transform: scale(0.95); }
-.amb-auto { border-left: 1px solid var(--amb-line); }
 /* Give the dock the bottom row while it's open on smaller screens. */
 @media (max-width: 1100px), (max-aspect-ratio: 3/2) {
   .amb-awake .amb-top, .amb-awake .amb-ticker { opacity: 0; }
@@ -213,4 +212,14 @@
 }
 
 .amb-reset { position: relative; margin-top: 0.5em; font-size: 0.8em; pointer-events: auto; cursor: pointer; color: var(--fg); }
-.amb-interval { min-width: 5.5em; }
+
+/* ── First-open hint for the hold gesture ───────────────────────── */
+.amb-tip {
+  position: absolute; left: 50%; bottom: clamp(18px, 6vh, 64px); transform: translateX(-50%);
+  max-width: 90vw; padding: 0.55em 1.1em; border-radius: 999px;
+  font-size: clamp(11px, 1.4vmin, 18px); letter-spacing: 0.06em; white-space: nowrap;
+  color: var(--fg); background: color-mix(in srgb, var(--panel) 85%, transparent);
+  border: 1px solid var(--amb-line); pointer-events: none;
+  opacity: 0; transition: opacity 0.6s ease;
+}
+.amb-tipping .amb-tip, .amb-tipping .amb-hint { opacity: 1; }

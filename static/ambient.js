@@ -981,34 +981,32 @@
   const flow = (() => {
     let particles = [], fluid, field, buckets, scroll = 0, fadeTime = 0, map = null, cells = [], hoverCell = -1;
     const LEVELS = 8;  // heat buckets per depth layer
-    // Voronoi cells are convex. A tile with four matching corners
-    // needs no distance tests. Resolve seams (and taps) exactly.
-    const TILE = 24;
-    let tiles, stride, totalWeight;
-    function nearest(x, y) {
-      let best = 0, bd = Infinity;
-      for (let i = 0; i < cells.length; i++) { const d = (cells[i].x - x) ** 2 + (cells[i].y - y) ** 2; if (d < bd) { bd = d; best = i; } }
-      return best;
-    }
-    function tileMap() {
-      stride = Math.ceil(W / TILE);
-      const rows = Math.ceil(H / TILE);
-      tiles = new Int8Array(rows * stride);
-      const corners = new Int8Array(stride + 1);
-      for (let y = 0; y <= rows; y++) {
-        let prev = corners[0];
-        for (let x = 0; x <= stride; x++) {
-          const above = corners[x], id = nearest(x * TILE, y * TILE);
-          if (x && y) tiles[(y - 1) * stride + x - 1] = id === prev && id === above && id === corners[x - 1] ? id : -1;
-          prev = above; corners[x] = id;
+    // Section map: a grid storing, per point, the owning section and
+    // how far it is from a border. Points are compared with the seeds in
+    // a noise-warped space, so borders curve organically, and particles
+    // fade as they near one — soft seams instead of hard straight cuts.
+    // Built once per placement; lookups are a single array read.
+    let G = 6, gw = 0, gh = 0, gid, gedge, totalWeight;
+    const FADE = [0.12, 0.38, 0.7, 1];
+    function buildMap() {
+      const m = Math.min(W, H), s = 1.7 / m, A = 0.13 * m, band = 0.075 * m;
+      G = Math.max(5, Math.round(m / 170));
+      gw = Math.ceil(W / G) + 1; gh = Math.ceil(H / G) + 1;
+      gid = new Int8Array(gw * gh); gedge = new Uint8Array(gw * gh);
+      for (let gy = 0, k = 0; gy < gh; gy++) for (let gx = 0; gx < gw; gx++, k++) {
+        const x = gx * G, y = gy * G;
+        const wx = x + A * noise3(x * s, y * s, 11.3), wy = y + A * noise3(x * s + 31.7, y * s, 17.9);
+        let b1 = 0, d1 = Infinity, d2 = Infinity;
+        for (let i = 0; i < cells.length; i++) {
+          const d = (cells[i].x - wx) ** 2 + (cells[i].y - wy) ** 2;
+          if (d < d1) { d2 = d1; d1 = d; b1 = i; } else if (d < d2) d2 = d;
         }
+        gid[k] = b1;
+        gedge[k] = cells.length > 1 ? Math.min(255, ((Math.sqrt(d2) - Math.sqrt(d1)) / band) * 255) : 255;
       }
     }
-    function cellAt(x, y) {
-      if (x < 0 || y < 0 || x >= W || y >= H) return nearest(x, y);
-      const id = tiles[(y / TILE | 0) * stride + (x / TILE | 0)];
-      return id < 0 ? nearest(x, y) : id;
-    }
+    const gridAt = (x, y) => clamp(Math.round(y / G), 0, gh - 1) * gw + clamp(Math.round(x / G), 0, gw - 1);
+    const cellAt = (x, y) => gid[gridAt(x, y)];
     // Weights, spawn speeds and colour buckets are shared by every
     // particle in a section. Idle sections still get a little shimmer.
     function updateCells() {
@@ -1056,7 +1054,7 @@
       const k = clamp(Math.round(W * H / (DPR * DPR * 120000)), 5, 14);
       place(Math.min(k, PROCS.groups.length));
       map = new SlotMap(cells.length);
-      tileMap(); updateCells();
+      buildMap(); updateCells();
       for (const p of particles) spawn(p);
     }
     return {
@@ -1070,7 +1068,8 @@
         fluid = new Fluid(48, clamp(Math.round(48 * h / w), 22, 96));
         field = new Fluid(Math.ceil(w / (22 * U)), Math.ceil(h / (22 * U)));
         field.still = false;
-        buckets = Array.from({ length: LEVELS * 2 + 3 }, () => []);
+        // Colour buckets × 4 border-fade levels, so a batch shares one alpha.
+        buckets = Array.from({ length: (LEVELS * 2 + 3) * 4 }, () => []);
       },
       stir(x, y, vx, vy) {
         fluid.inject(x / W, y / H, vx / W, vy / H, 145 * U / W);
@@ -1119,25 +1118,28 @@
           p.x += (dx + tmp2[0] * W) * dt; p.y += (dy + tmp2[1] * H) * dt;
           p.age += dt;
           const out = p.x < -5 || p.y < -5 || p.x > W + 5 || p.y > H + 5;
-          // Leaving your own section ends the trail: that's the seam.
-          if (p.age > p.life || out || (cell && cellAt(p.x, p.y) !== p.cell)) { spawn(p); p.px = p.x; p.py = p.y; continue; }
+          const gi = cell && !out ? gridAt(p.x, p.y) : -1;
+          // Leaving your own section ends the trail; by then it has faded.
+          if (p.age > p.life || out || (cell && gid[gi] !== p.cell)) { spawn(p); p.px = p.x; p.py = p.y; continue; }
+          const e = gi >= 0 ? gedge[gi] : 255;
+          const fade = e < 64 ? 0 : e < 128 ? 1 : e < 192 ? 2 : 3;
           const bucket = cell ? cell.bucket : LEVELS * 2;
-          if (bucket < LEVELS) buckets[bucket + p.layer * LEVELS].push(p);
-          else if (bucket === LEVELS * 2) buckets[bucket + p.layer].push(p);
-          else buckets[bucket].push(p);
+          const base = bucket < LEVELS ? bucket + p.layer * LEVELS : bucket === LEVELS * 2 ? bucket + p.layer : bucket;
+          buckets[base * 4 + fade].push(p);
         }
         c.globalCompositeOperation = glow();
-        buckets.forEach((b, i) => {
+        buckets.forEach((b, j) => {
           if (!b.length) return;
+          const i = j >> 2, f = FADE[j & 3];
           const idle = i === LEVELS * 2 || i === LEVELS * 2 + 1, picked = i === LEVELS * 2 + 2;
           const front = picked || i === LEVELS * 2 + 1 || (!idle && i >= LEVELS);
           const ps = picked && map.slots[b[0].cell];
           const col = picked ? mix(HEAT[heatIdx(ps ? ps.cpu : 0)], PAL.bright, 0.45) : idle ? PAL.idle : HEAT[Math.round((i % LEVELS) / (LEVELS - 1) * (HEAT_STEPS - 1))];
           c.beginPath();
           for (const p of b) { c.moveTo(p.px, p.py); c.lineTo(p.x, p.y); }
-          if (front) { c.lineWidth = 8 * U; c.strokeStyle = rgba(col, PAL.light ? 0.04 : 0.095); c.stroke(); }
+          if (front) { c.lineWidth = 8 * U; c.strokeStyle = rgba(col, (PAL.light ? 0.04 : 0.095) * f); c.stroke(); }
           c.lineWidth = (front ? 1.85 : 1.05) * U;
-          c.strokeStyle = rgba(col, (front ? 0.96 : 0.55) * (PAL.light ? 0.68 : 1)); c.stroke();
+          c.strokeStyle = rgba(col, (front ? 0.96 : 0.55) * (PAL.light ? 0.68 : 1) * f); c.stroke();
         });
         c.globalCompositeOperation = "source-over";
         if (hoverCell >= 0 && Math.random() < 0.004) hoverCell = -1;
@@ -1149,43 +1151,50 @@
   })();
 
   // ══════════════════════════════════════════════════════════════
-  // SIGNAL — a ridgeline waterfall of this machine. Every line is a
-  // moment: its peaks are the CPU cores side by side, its shoulders
-  // are network down (left) and up (right). Lines recede as they age,
-  // so the screen is the last minute of activity. Drag to tilt.
+  // SIGNAL — a ridgeline waterfall of this machine. The front line is
+  // "now": its peaks are the CPU cores side by side, its shoulders are
+  // network down (left) and up (right), and it glides toward each new
+  // stats sample instead of jumping. Copies of it peel off and recede,
+  // so the screen is the last ~40 s of activity. Drag to tilt.
   // ══════════════════════════════════════════════════════════════
   const signal = (() => {
-    const M = 140, ROWS = 56, EVERY = 0.9;   // samples per line, lines, s per line
-    let rows = [], acc = 0, tilt = 0.5, tiltT = 0.5;
+    const M = 140, ROWS = 68, EVERY = 0.6;   // samples per line, history lines, s per line
+    let rows = [], acc = 0, tilt = 0.5, tiltT = 0.5, weights, seen = null;
+    const target = new Float32Array(M), live = new Float32Array(M), tmp = new Float32Array(M);
     const log01 = (b) => clamp(Math.log10(1 + b / 300) / 5.2, 0, 1);  // ~300 B/s … ~50 MB/s
-    let weights;
-    function sample(t, row) {
-      const st = STATS, prof = row.prof;
+    // Rebuild the target shape when a new stats sample lands (1 Hz on
+    // this layout). Wide core peaks + two blur passes keep it smooth.
+    function aim() {
+      const st = STATS;
       const per = st && st.cpu && Array.isArray(st.cpu.per) ? st.cpu.per : [];
-      // The core positions and widths only change with the core count.
       const n = per.length;
       if (!weights || weights.length !== M * n) {
         weights = new Float64Array(M * n);
         for (let i = 0; i < M; i++) for (let k = 0; k < n; k++) {
-          const cxk = 0.22 + 0.56 * (k + 0.5) / n, w = 0.28 / n;
+          const cxk = 0.22 + 0.56 * (k + 0.5) / n, w = 0.38 / Math.max(1, n);
           weights[i * n + k] = Math.exp(-(((i / (M - 1) - cxk) / w) ** 2));
         }
       }
-      let peak = 0;
       const rx = st && st.net ? log01(st.net.rx || 0) : 0, tx = st && st.net ? log01(st.net.tx || 0) : 0;
       for (let i = 0; i < M; i++) {
         const x = i / (M - 1);
-        // Cores live in the middle 56 %, one soft peak each.
         let v = 0;
         for (let k = 0; k < n; k++) v += (per[k] / 100) * weights[i * n + k];
-        v += rx * 0.55 * Math.exp(-(((x - 0.12) / 0.05) ** 2)) + tx * 0.55 * Math.exp(-(((x - 0.88) / 0.05) ** 2));
-        // A little texture so quiet lines still read as alive.
-        v += 0.035 * (noise3(i * 0.18, t * 0.6, 3) + 1) * Math.sin(Math.PI * x) ** 2;
-        prof[i] = v;
-        peak = Math.max(peak, prof[i]);
+        target[i] = v + rx * 0.55 * Math.exp(-(((x - 0.12) / 0.06) ** 2)) + tx * 0.55 * Math.exp(-(((x - 0.88) / 0.06) ** 2));
       }
-      row.tone = peak > 0.75 ? heatIdx(peak * 100) : -1;
-      return row;
+      for (let pass = 0; pass < 2; pass++) {
+        tmp.set(target);
+        for (let i = 1; i < M - 1; i++) target[i] = (tmp[i - 1] + 2 * tmp[i] + tmp[i + 1]) / 4;
+      }
+    }
+    function line(c, prof, d, top, bot, amp) {
+      const depth = d ** 1.6;
+      const y0 = lerp(top, bot, depth), wide = lerp(0.42, 0.94, depth) * W, x0 = (W - wide) / 2, a = amp * lerp(0.35, 1, depth);
+      c.beginPath(); c.moveTo(x0, y0);
+      for (let i = 0; i < M; i++) c.lineTo(x0 + wide * i / (M - 1), y0 - prof[i] * a);
+      c.lineTo(x0 + wide, y0);
+      c.fill();
+      return depth;
     }
     return {
       label: "SIGNAL",
@@ -1193,41 +1202,51 @@
       stir(x, y, vx, vy, down) { if (down) tiltT = clamp(tiltT + vy / H * 0.02, 0.15, 0.95); },
       tap() {},
       frame(c, dt, t) {
+        if (STATS !== seen) { seen = STATS; aim(); }
+        // Ease the live line toward the target; the faint texture drifts
+        // continuously so quiet stretches still breathe.
+        const k = 1 - Math.exp(-dt * 2.4);
+        for (let i = 0; i < M; i++) {
+          const x = i / (M - 1);
+          const tex = 0.035 * (noise3(i * 0.16, t * 0.22, 3) + 1) * Math.sin(Math.PI * x) ** 2;
+          live[i] += (target[i] + tex - live[i]) * k;
+        }
         acc += dt;
-        while (acc >= EVERY) { acc -= EVERY; rows.push(sample(t, rows.shift())); }
+        while (acc >= EVERY) {
+          acc -= EVERY;
+          const row = rows.shift();
+          row.prof.set(live);
+          let peak = 0; for (let i = 0; i < M; i++) if (live[i] > peak) peak = live[i];
+          row.tone = peak > 0.75 ? heatIdx(peak * 100) : -1; row.key = -1;
+          rows.push(row);
+        }
         tilt = lerp(tilt, tiltT, 1 - Math.exp(-dt * 4));
         clear(c);
-        const phase = acc / EVERY;                  // smooth scroll between lines
+        const phase = acc / EVERY;                  // history slides one slot per line
         const top = H * (0.32 - tilt * 0.14), bot = H * 0.93, amp = Math.min(W, H) * (0.18 + tilt * 0.1);
-        c.lineJoin = "round";
+        c.lineJoin = "round"; c.fillStyle = rgba(PAL.bg, 1);
         // Oldest (far, top) first; each line masks the ones behind it.
         for (let r = 0; r < ROWS; r++) {
-          const d = (r - phase + 1) / ROWS;          // 0 far … 1 near
+          const d = (r + 1 - phase) / ROWS;          // 0 far … 1 near (newest copy sits on the live line)
           if (d <= 0) continue;
-          const depth = d ** 1.6;
-          const y0 = lerp(top, bot, depth), wide = lerp(0.42, 0.94, depth) * W, x0 = (W - wide) / 2;
-          const row = rows[r], prof = row.prof, a = amp * lerp(0.35, 1, depth);
-          c.beginPath(); c.moveTo(x0, y0);
-          for (let i = 0; i < M; i++) c.lineTo(x0 + wide * i / (M - 1), y0 - prof[i] * a);
-          c.lineTo(x0 + wide, y0);
-          c.fill();
-          if (r === ROWS - 1) c.strokeStyle = ink(PAL.accent);
-          else {
-            // Most lines keep the same RGB for many frames as they recede.
-            const col = row.tone < 0 ? PAL.fg : HEAT[row.tone];
-            const red = lerp(PAL.dim[0], col[0], depth) | 0, green = lerp(PAL.dim[1], col[1], depth) | 0;
-            const blue = lerp(PAL.dim[2], col[2], depth) | 0, key = red << 16 | green << 8 | blue;
-            if (key !== row.key) { row.key = key; row.ink = `rgb(${red},${green},${blue})`; }
-            c.strokeStyle = row.ink;
-          }
-          c.globalAlpha = opacity(lerp(0.25, 0.95, depth)); c.lineWidth = lerp(0.7, 1.7, depth) * U;
+          const row = rows[r], depth = line(c, row.prof, d, top, bot, amp);
+          // Most lines keep the same RGB for many frames as they recede.
+          const col = row.tone < 0 ? PAL.fg : HEAT[row.tone];
+          const red = lerp(PAL.dim[0], col[0], depth) | 0, green = lerp(PAL.dim[1], col[1], depth) | 0;
+          const blue = lerp(PAL.dim[2], col[2], depth) | 0, key = red << 16 | green << 8 | blue;
+          if (key !== row.key) { row.key = key; row.ink = `rgb(${red},${green},${blue})`; }
+          c.strokeStyle = row.ink;
+          // The far end fades out over a few lines instead of popping.
+          c.globalAlpha = opacity(lerp(0.25, 0.9, depth) * clamp(d * ROWS / 8, 0, 1)); c.lineWidth = lerp(0.7, 1.6, depth) * U;
           c.stroke(); c.globalAlpha = 1;
         }
+        line(c, live, 1, top, bot, amp);
+        c.strokeStyle = ink(PAL.accent); c.lineWidth = 1.9 * U; c.stroke();
       },
       hud() {
         const st = STATS, fmt = (b) => (b >= 1e6 ? (b / 1e6).toFixed(1) + " MB/s" : b >= 1e3 ? (b / 1e3).toFixed(0) + " KB/s" : (b | 0) + " B/s");
         return `${heading("SIGNAL")}<div class="amb-sub">${st && st.cpu ? `${st.cpu.per.length} cores · CPU ${st.cpu.avg.toFixed(0)}%` : "waiting for stats…"}${st && st.net ? ` · ↓ ${fmt(st.net.rx || 0)} · ↑ ${fmt(st.net.tx || 0)}` : ""}</div>
-          <div class="amb-sub">peaks = cores · left = download · right = upload · one line per second</div>
+          <div class="amb-sub">peaks = cores · left = download · right = upload · last ~40 s</div>
           <div class="amb-hint">Drag up/down to tilt</div>`;
       },
     };
@@ -1825,13 +1844,13 @@
     renderDock();
     if (!opts || !opts.quiet) showDock();
   }
-  const step = (d) => setScene(ORDER[(ORDER.indexOf(sceneId) + d + ORDER.length) % ORDER.length]);
+  const step = (d, opts) => setScene(ORDER[(ORDER.indexOf(sceneId) + d + ORDER.length) % ORDER.length], opts);
 
   function loop(now) {
     raf = requestAnimationFrame(loop);
     const dt = clamp((now - last) / 1000, 0.001, 0.05);
     last = now;
-    if (auto && now - lastSwitch > autoMin * 60000) step(1);
+    if (auto && now - lastSwitch > autoMin * 60000) step(1, { quiet: true });
     ctx.save(); scene.frame(ctx, dt, now / 1000); ctx.restore();
     if (!hudAt || now - hudAt > 1000) {
       hudAt = now;
@@ -1847,35 +1866,61 @@
     active = want;
     if (active) {
       readPalette(); resize(); sceneCall("enter"); lastSwitch = last = performance.now();
-      raf = requestAnimationFrame(loop); renderDock(); showDock();
+      raf = requestAnimationFrame(loop); renderDock(); showTip();
     } else {
       cancelAnimationFrame(raf); raf = 0; sceneCall("leave");
-      clearTimeout(dockTimer); clearTimeout(rzT);
+      clearTimeout(dockTimer); clearTimeout(rzT); clearTimeout(holdTimer); clearTimeout(tipTimer);
+      root.classList.remove("amb-awake", "amb-tipping");
       configRequest?.abort(); configRequest = null;
       still?.remove(); still = null;
       touches.clear(); ptr.down = false; ptr.pinch = ptr.t = 0;
     }
   }
 
-  // ── Dock: scene chips that fade out when idle ───────────────────
+  // ── Dock: scene chips, opened by press-and-hold ─────────────────
+  // Taps, drags and pinches belong to the scene, so the dock never
+  // appears on its own — hold anywhere (or use ←/→) to bring it up.
   function renderDock() {
     if (!dockEl) return;
     root.dataset.scene = sceneId;
-    dockEl.innerHTML = ORDER.map((id) => `<button class="amb-chip${id === sceneId ? " on" : ""}" data-scene="${id}">${SCENES[id].label}</button>`).join("")
-      + `<button class="amb-chip amb-auto${auto ? " on" : ""}" data-amb-action="auto" title="Rotate scenes automatically">↻ AUTO</button>`
-      + (auto ? `<button class="amb-chip amb-interval" data-amb-action="interval" title="Time between scenes — tap to change">${autoMin} MIN</button>` : "");
+    dockEl.innerHTML = ORDER.map((id) => `<button class="amb-chip${id === sceneId ? " on" : ""}" data-scene="${id}">${SCENES[id].label}</button>`).join("");
   }
-  function showDock() {
+  const dockOpen = () => root.classList.contains("amb-awake");
+  function showDock(ms = 6000) {
     if (!active || !dockEl) return;
-    root.classList.add("amb-awake");
+    root.classList.add("amb-awake"); root.classList.remove("amb-tipping");
     clearTimeout(dockTimer);
-    dockTimer = setTimeout(() => root.classList.remove("amb-awake"), 3500);
+    dockTimer = setTimeout(hideDock, ms);
   }
-  function toggleAuto() {
-    auto = !auto;
-    try { localStorage.setItem("kiosk.ambient.auto", auto ? "1" : "0"); } catch (e) {}
-    lastSwitch = performance.now(); renderDock(); showDock();
+  function hideDock() { clearTimeout(dockTimer); root.classList.remove("amb-awake"); }
+  // One-off hint when the layout opens so the hold gesture is findable.
+  let tipTimer = 0;
+  function showTip() {
+    root.classList.add("amb-tipping");
+    clearTimeout(tipTimer);
+    tipTimer = setTimeout(() => root.classList.remove("amb-tipping"), 4500);
   }
+  const tipEl = document.createElement("div");
+  tipEl.className = "amb-tip"; tipEl.textContent = "Press and hold anywhere for scenes · ⚙ for settings";
+  root.appendChild(tipEl);
+
+  // Scene rotation lives in the main Settings menu (SCENE ROTATION row);
+  // app.js calls these. One control: OFF → 1 … 60 MIN → OFF.
+  function saveRotation() {
+    try { localStorage.setItem("kiosk.ambient.auto", auto ? "1" : "0"); localStorage.setItem("kiosk.ambient.autoMin", String(autoMin)); } catch (e) {}
+    lastSwitch = performance.now();
+  }
+  function toggleAuto() { auto = !auto; saveRotation(); }
+  window.__ambientRotation = {
+    label: () => (auto ? `EVERY ${autoMin} MIN` : "OFF"),
+    cycle() {
+      if (!auto) { auto = true; autoMin = AUTO_STEPS[0]; }
+      else if (autoMin === AUTO_STEPS[AUTO_STEPS.length - 1]) auto = false;
+      else autoMin = AUTO_STEPS[AUTO_STEPS.indexOf(autoMin) + 1];
+      saveRotation();
+      return this.label();
+    },
+  };
 
   let configRequest;
   async function enableThreatFeed() {
@@ -1909,12 +1954,6 @@
       e.stopPropagation();
       if (b.dataset.ambAction === "close-card") { closeCard(); return; }
       if (b.dataset.scene) setScene(b.dataset.scene);
-      else if (b.dataset.ambAction === "auto") toggleAuto();
-      else if (b.dataset.ambAction === "interval") {
-        autoMin = AUTO_STEPS[(AUTO_STEPS.indexOf(autoMin) + 1) % AUTO_STEPS.length];
-        try { localStorage.setItem("kiosk.ambient.autoMin", String(autoMin)); } catch (err) {}
-        lastSwitch = performance.now(); renderDock(); showDock();
-      }
       else if (b.dataset.ambAction === "scene-reset") sceneCall("reset");
       else if (b.dataset.ambAction === "enable-threats") enableThreatFeed();
       else if (b.dataset.ambAction === "settings" && window.__kioskOpenSettings) window.__kioskOpenSettings();
@@ -1926,15 +1965,27 @@
   // gesture in app.js doesn't fire while you're playing with a scene.
   // Two fingers down = pinch (routed to scene.pinch, no stir/tap).
   const ptr = { x: 0, y: 0, t: 0, down: false, sx: 0, sy: 0, st: 0, pinch: 0 };
+  // Press-and-hold (still finger, 550 ms) toggles the scene dock. A
+  // tap while the dock is open just closes it.
+  const HOLD_MS = 550;
+  let holdTimer = 0, swallow = false;
+  const still2 = () => Math.hypot(ptr.x - ptr.sx, ptr.y - ptr.sy) < 12 * DPR;
   const touches = new Map();
   const spread = () => { const [a, b] = [...touches.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
   canvas.addEventListener("pointerdown", (e) => {
     stop(e);
     touches.set(e.pointerId, { x: e.clientX * DPR, y: e.clientY * DPR });
-    if (touches.size === 2) { ptr.pinch = spread(); ptr.down = false; return; }
+    if (touches.size === 2) { ptr.pinch = spread(); ptr.down = false; clearTimeout(holdTimer); return; }
     ptr.down = true; ptr.x = ptr.sx = e.clientX * DPR; ptr.y = ptr.sy = e.clientY * DPR; ptr.t = ptr.st = performance.now();
     try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
-    showDock();
+    swallow = dockOpen();
+    if (swallow) hideDock();
+    clearTimeout(holdTimer);
+    holdTimer = setTimeout(() => {
+      if (!ptr.down || ptr.pinch || !still2()) return;
+      ptr.down = false; swallow = true;
+      showDock();
+    }, HOLD_MS);
   });
   canvas.addEventListener("pointermove", (e) => {
     const now = performance.now(), x = e.clientX * DPR, y = e.clientY * DPR;
@@ -1947,17 +1998,19 @@
     const dt = Math.max(8, now - ptr.t) / 1000;
     if ((ptr.down || e.pointerType === "mouse") && ptr.t) sceneCall("stir", x, y, (x - ptr.x) / dt, (y - ptr.y) / dt, ptr.down);
     ptr.x = x; ptr.y = y; ptr.t = now;
-    if (e.pointerType === "mouse") showDock();
+    if (ptr.down && !still2()) clearTimeout(holdTimer);
   });
   const up = (e) => {
     stop(e);
     touches.delete(e.pointerId);
+    clearTimeout(holdTimer);
     if (ptr.pinch) { if (!touches.size) ptr.pinch = 0; ptr.down = false; return; }
+    if (swallow) { swallow = false; ptr.down = false; return; }
     if (ptr.down && performance.now() - ptr.st < 350 && Math.hypot(ptr.x - ptr.sx, ptr.y - ptr.sy) < 12 * DPR) sceneCall("tap", ptr.x, ptr.y);
     ptr.down = false;
   };
   canvas.addEventListener("pointerup", up);
-  canvas.addEventListener("pointercancel", (e) => { stop(e); touches.delete(e.pointerId); ptr.down = false; if (!touches.size) ptr.pinch = 0; });
+  canvas.addEventListener("pointercancel", (e) => { stop(e); clearTimeout(holdTimer); touches.delete(e.pointerId); ptr.down = false; if (!touches.size) ptr.pinch = 0; });
   canvas.addEventListener("wheel", (e) => {
     if (!active || !scene.wheel) return;
     e.preventDefault();
