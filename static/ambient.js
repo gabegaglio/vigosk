@@ -744,7 +744,8 @@
     function layout(w, h) {
       if (!WORLD) return;
       const ratio = WORLD.cols / WORLD.rows;
-      mapW = Math.min(w * 0.96, h * 0.64 * ratio); mapH = mapW / ratio;
+      // Fill most of the height on wide strips; wide-enough screens stay width-bound.
+      mapW = Math.min(w * 0.96, h * 0.86 * ratio); mapH = mapW / ratio;
       mapX = (w - mapW) / 2; mapY = (h - mapH) / 2;
       cell = mapW / WORLD.cols;
       arcs.length = rings.length = 0;
