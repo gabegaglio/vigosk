@@ -1722,6 +1722,7 @@
     // (spread/pinch in place — may lock onto one process, once) or ROAM
     // (fingers travel — follows them 1:1, never locks, coasts on release).
     let gest = -1, gZoom = 1, gMove = 0, gMode = 0, gX = 0, gY = 0, gT = 0, vsx = 0, vsy = 0;
+    let gD0 = 0, gDR = 0, gTw = 0;   // spread at start / at roam start (px), summed twist
     let dragAt = -1, dragX = 0, dragY = 0, touchedAt = -1e9, flingYaw = 0, flingPitch = 0;
     // The ambient spin hands control to you while you interact, then
     // eases back in after ~5–9 s of no input.
@@ -1850,31 +1851,47 @@
         flingYaw = clamp(vx / W * Math.PI * 1.3, -3, 3); flingPitch = clamp(vy / H * 1.8, -2, 2);
         dragX = x; dragY = y;
       },
-      pinch(r, x, y, twist = 0, mx = 0, my = 0) {
+      pinch(r, x, y, twist = 0, mx = 0, my = 0, d = 0) {
         const now = performance.now();
         touchedAt = now;
-        if (gest !== press.at) { gest = press.at; gZoom = 1; gMove = 0; gMode = 0; gX = x; gY = y; gT = now; vsx = vsy = 0; }
-        // Net travel from where the gesture began: touchscreens report each
-        // finger separately, so the midpoint wobbles per event — summing
-        // that wobble made pinches look like drags and dropped the lock.
-        gZoom *= r; gMove = Math.hypot(x - gX, y - gY);
-        const travel = 22 * DPR;
+        if (gest !== press.at) {
+          gest = press.at; gZoom = 1; gMode = 0; gX = x - mx; gY = y - my; gT = now; vsx = vsy = 0;
+          gD0 = d / r; gTw = 0;
+        }
+        gZoom *= r; gTw += twist;
+        // Decide what the gesture is by comparing, in pixels, how much the
+        // finger spread changed against how far the fingers travelled
+        // (net, from the start — per-finger touch events make the midpoint
+        // wobble). Nothing applies until it's clear; then the backlog is
+        // applied in one go so no input is lost.
+        const travel = Math.hypot(x - gX, y - gY), dS = Math.abs(d - gD0), T = 24 * DPR;
         if (!gMode) {
-          if (gMove > travel) gMode = 2;
-          else if (Math.abs(Math.log(gZoom)) > 0.1) {
+          if (dS > T && dS > 1.4 * travel) {
             gMode = 1;
-            // Zooming in locks onto the process at the gesture's start, once.
             if (gZoom > 1) { const n = pick(gX, gY, Math.min(W, H) * 0.22); if (n) focus = n; }
+            zoomT = clamp(zoomT * gZoom, 0.6, 14); zoom = zoomT;
+          } else if (travel > T && travel > 1.2 * dS) {
+            gMode = 2; gDR = d;
+            slide(x - gX, y - gY);
           }
-        } else if (gMode === 1 && gMove > travel * 3) gMode = 2;   // a zoom that turns into a drag roams
-        zoomT = clamp(zoomT * r, 0.6, 14); zoom = zoomT;            // pinch zoom is direct, not eased
-        if (gMode !== 1 && (mx || my)) {
-          slide(mx, my);
-          const dt = Math.max(8, now - gT) / 1000;
-          vsx = clamp(lerp(vsx, mx / dt, 0.5), -1600, 1600); vsy = clamp(lerp(vsy, my / dt, 0.5), -1600, 1600);
+          gT = now;
+          return;
+        }
+        if (gMode === 1 && travel > T * 3 && travel > dS) { gMode = 2; gDR = d; }   // a zoom that becomes a drag roams
+        if (gMode === 1) { zoomT = clamp(zoomT * r, 0.6, 14); zoom = zoomT; }
+        else {
+          // Roaming: hand wobble doesn't zoom; only a deliberate spread /
+          // pinch (> 30 %) does, from then on.
+          if (Math.abs(Math.log(d / gDR)) > 0.3) { zoomT = clamp(zoomT * r, 0.6, 14); zoom = zoomT; }
+          if (mx || my) {
+            slide(mx, my);
+            const dt = Math.max(8, now - gT) / 1000;
+            vsx = clamp(lerp(vsx, mx / dt, 0.5), -1600, 1600); vsy = clamp(lerp(vsy, my / dt, 0.5), -1600, 1600);
+          }
         }
         gT = now;
-        yaw += twist;
+        // Twist turns it only once it's clearly intended (> ~11°).
+        if (Math.abs(gTw) > 0.2) yaw += twist;
       },
       wheel(r, x, y) { touchedAt = performance.now(); zoomAt(r, x, y); },
       tap(x, y) {
@@ -2241,7 +2258,7 @@
       const d = spread(), [a, b] = [...touches.values()];
       const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2, ang = Math.atan2(b.y - a.y, b.x - a.x);
       let tw = ang - ptr.ang; if (tw > Math.PI) tw -= TAU; else if (tw < -Math.PI) tw += TAU;
-      sceneCall("pinch", d / ptr.pinch, mx, my, tw, mx - ptr.mx, my - ptr.my);
+      sceneCall("pinch", d / ptr.pinch, mx, my, tw, mx - ptr.mx, my - ptr.my, d);
       ptr.pinch = d; ptr.ang = ang; ptr.mx = mx; ptr.my = my; return;
     }
     const dt = Math.max(8, now - ptr.t) / 1000;
