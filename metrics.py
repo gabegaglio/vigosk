@@ -796,6 +796,9 @@ _LATEST_PROCS: list = []
 # become one row). Feeds the AMBIENT scenes via /api/procs.
 _LATEST_PROC_GROUPS: list = []
 PROC_GROUPS_MAX = 48
+# Individual rows for scenes that show every process (TESSERACT).
+_LATEST_PROC_ROWS: list = []
+PROC_ROWS_MAX = 400
 _PING_STATE: dict[str, dict] = {
     "gw":  {"target": None, "ms": None,
             "hist": collections.deque([0.0] * PING_HISTORY, maxlen=PING_HISTORY)},
@@ -1147,15 +1150,19 @@ def _services_loop() -> None:
         time.sleep(SERVICES_PERIOD)
 
 
-def _procs_payload() -> dict:
+def _procs_payload(all_rows: bool = False) -> dict:
     with _LOCK:
         groups = list(_LATEST_PROC_GROUPS)
-    return {
+        rows = list(_LATEST_PROC_ROWS) if all_rows else None
+    out = {
         "ts": time.time(),
         "ncpu": psutil.cpu_count(logical=True) or 1,
         "mem_total": psutil.virtual_memory().total,
         "groups": groups,
     }
+    if rows is not None:
+        out["procs"] = rows
+    return out
 
 
 def _services_payload() -> dict:
@@ -1253,11 +1260,12 @@ def _compute_top_procs(limit: int = 20) -> list:
     for pid in list(_PROC_CACHE.keys()):
         if pid not in seen:
             _PROC_CACHE.pop(pid, None)
-    global _LATEST_PROC_GROUPS
+    global _LATEST_PROC_GROUPS, _LATEST_PROC_ROWS
     groups = _group_procs(rows)
+    rows.sort(key=lambda r: (r["cpu"], r["mem"]), reverse=True)
     with _LOCK:
         _LATEST_PROC_GROUPS = groups
-    rows.sort(key=lambda r: (r["cpu"], r["mem"]), reverse=True)
+        _LATEST_PROC_ROWS = [{**r, "cpu": round(r["cpu"], 1), "mem": round(r["mem"], 2)} for r in rows[:PROC_ROWS_MAX]]
     return rows[:limit]
 
 
@@ -1583,7 +1591,7 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(200, _fleet_payload("hist=1" in (u.query or "")))
             return
         if path == "/api/procs":
-            self._send_json(200, _procs_payload())
+            self._send_json(200, _procs_payload("all=1" in (u.query or "")))
             return
         if path == "/api/threats":
             self._send_json(200, _threats_payload(u.query or ""))

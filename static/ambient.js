@@ -151,12 +151,13 @@
   // Per-name groups ranked by usage on the server (all "chromium"
   // workers are one row). Polled only while a process-driven scene is
   // on screen; `hist` keeps a short CPU trace per name for the card.
-  const PROCS = { groups: [], byName: new Map(), ncpu: 1, memTotal: 0, ts: 0, hist: new Map() };
-  let procTimer = 0;
+  const PROCS = { groups: [], byName: new Map(), rows: [], ncpu: 1, memTotal: 0, ts: 0, hist: new Map() };
+  let procTimer = 0, procAll = false;
   async function pollProcs() {
     try {
-      const d = await (await fetch("api/procs", { cache: "no-store" })).json();
+      const d = await (await fetch(procAll ? "api/procs?all=1" : "api/procs", { cache: "no-store" })).json();
       if (!d || !Array.isArray(d.groups)) return;
+      PROCS.rows = Array.isArray(d.procs) ? d.procs : [];
       PROCS.groups = d.groups; PROCS.ncpu = d.ncpu || 1; PROCS.memTotal = d.mem_total || 0; PROCS.ts = d.ts || Date.now();
       PROCS.byName = new Map(d.groups.map((g) => [g.name, g]));
       for (const g of d.groups) {
@@ -167,8 +168,9 @@
       if (PROCS.hist.size > 160) for (const k of PROCS.hist.keys()) if (!PROCS.byName.has(k)) PROCS.hist.delete(k);
     } catch (e) { /* keep the last good list */ }
   }
-  function procsOn(on) {
-    clearInterval(procTimer); procTimer = 0;
+  // `all` also fetches individual processes (up to 400) for TESSERACT.
+  function procsOn(on, all) {
+    clearInterval(procTimer); procTimer = 0; procAll = !!all;
     if (on) { pollProcs(); procTimer = setInterval(pollProcs, 2000); }
   }
 
@@ -1058,95 +1060,71 @@
   })();
 
   // ══════════════════════════════════════════════════════════════
-  // WARP — starfield whose speed is this host's network throughput.
-  // Drag to steer the vanishing point.
+  // SIGNAL — a ridgeline waterfall of this machine. Every line is a
+  // moment: its peaks are the CPU cores side by side, its shoulders
+  // are network down (left) and up (right). Lines recede as they age,
+  // so the screen is the last minute of activity. Drag to tilt.
   // ══════════════════════════════════════════════════════════════
-  const warp = (() => {
-    let stars = [], sky, vx = 0, vy = 0, tx = 0, ty = 0, speed = 0.3, held = 0;
-    const fmt = (b) => (b >= 1e6 ? (b / 1e6).toFixed(1) + " MB/s" : b >= 1e3 ? (b / 1e3).toFixed(0) + " KB/s" : (b | 0) + " B/s");
-    const streaks = Array.from({ length: 24 }, () => []);
-    function reset(s, far) {
-      const a = rand(0, TAU), r = Math.pow(Math.random(), 1.6) * 0.42 + 0.009;
-      s.x = Math.cos(a) * r; s.y = Math.sin(a) * r;
-      s.z = far ? 1 : rand(0.08, 1); s.tint = Math.random(); s.size = rand(0.45, 1.65);
-    }
-
-    // Bake a low-resolution, twisted band of dust and emission clouds.
-    // Steering moves this much more slowly than the near stars.
-    function nebula() {
-      const cloud = document.createElement("canvas");
-      cloud.width = Math.round(440 * W / Math.max(W, H)); cloud.height = Math.round(440 * H / Math.max(W, H));
-      const b = cloud.getContext("2d"), img = b.createImageData(cloud.width, cloud.height);
-      const seed = rand(0, 50);
-      for (let j = 0, k = 0; j < cloud.height; j++) for (let i = 0; i < cloud.width; i++) {
-        const x = (i - cloud.width / 2) / 125, y = (j - cloud.height / 2) / 125;
-        const r = Math.hypot(x, y), offset = noise3(x, y, seed) * 0.21;
-        const band = y + 0.38 * x + 0.16 * Math.sin(x * 4) + offset;
-        let fog = 0;
-        for (let f = 2; f <= 32; f *= 2) fog += Math.abs(noise3(x * f, band * f, seed + 5)) / Math.sqrt(f);
-        const density = Math.exp(-band * band * 4 - r * 0.65) * (0.08 + 0.58 * fog ** 2);
-        const col = mix(PAL.accent, PAL.crit, clamp(0.46 + x * 0.65 + offset * 1.8, 0, 1));
-        const ink = mix(PAL.bg, col, Math.min(0.65, density * (PAL.light ? 0.5 : 1)));
-        for (let ch = 0; ch < 3; ch++) img.data[k++] = ink[ch];
-        img.data[k++] = 255;
-      }
-      b.putImageData(img, 0, 0);
-      sky = document.createElement("canvas");
-      sky.width = Math.ceil(W * 1.22); sky.height = Math.ceil(H * 1.22);
-      sky.getContext("2d", { alpha: false }).drawImage(cloud, 0, 0, sky.width, sky.height);
-    }
-
-    return {
-      label: "WARP",
-      init() {
-        nebula();
-        stars = Array.from({ length: 1150 }, () => { const s = {}; reset(s, false); return s; });
-      },
-      stir(x, y) { tx = (x / W - 0.5) * 0.85; ty = (y / H - 0.5) * 0.85; held = 1.5; },
-      tap() { speed = Math.min(6, speed + 3); },
-      frame(c, dt, t) {
-        const n = STATS && STATS.net ? (STATS.net.rx || 0) + (STATS.net.tx || 0) : 0;
-        const want = 0.24 + 2.55 * clamp(Math.log10(1 + n / 500) / 5, 0, 1);
-        speed = lerp(speed, want, 1 - Math.exp(-dt * 1.5));
-        held -= dt;
-        if (held <= 0) { tx *= Math.exp(-dt); ty *= Math.exp(-dt); }
-        vx = lerp(vx, tx, 1 - Math.exp(-dt * 3)); vy = lerp(vy, ty, 1 - Math.exp(-dt * 3));
-        const cx = W * (0.5 + vx), cy = H * (0.5 + vy), f = Math.max(W, H);
-        c.drawImage(sky, Math.round(W * (-0.11 + vx * 0.21)), Math.round(H * (-0.11 + vy * 0.21)));
-        c.globalCompositeOperation = glow();
-        halo(c, PAL.accent, cx, cy, 220 * U, 0.28 + 0.05 * Math.sin(t));
-        halo(c, PAL.ice, cx, cy, (28 + 16 * speed) * U, 0.55);
-        c.globalCompositeOperation = "source-over";
-        c.lineCap = "round";
-        for (const b of streaks) b.length = 0;
-        for (const s of stars) {
-          s.z -= dt * speed * 0.34;
-          if (s.z <= 0.01) { reset(s, true); continue; }
-          const x = cx + s.x * f / s.z, y = cy + s.y * f / s.z;
-          if (x < -50 || y < -50 || x > W + 50 || y > H + 50) { reset(s, true); continue; }
-          // Constant shutter time, independent of the display refresh rate.
-          const trail = s.z / (s.z + speed * 0.031);
-          s.sx = x; s.sy = y; s.px = lerp(cx, x, trail); s.py = lerp(cy, y, trail);
-          const depth = Math.min(7, Math.floor((1 - s.z) * 7 * s.size));
-          streaks[depth + (s.tint < 0.3 ? 0 : s.tint < 0.45 ? 8 : 16)].push(s);
+  const signal = (() => {
+    const M = 140, ROWS = 56, EVERY = 0.9;   // samples per line, lines, s per line
+    let rows = [], acc = 0, tilt = 0.5, tiltT = 0.5;
+    const log01 = (b) => clamp(Math.log10(1 + b / 300) / 5.2, 0, 1);  // ~300 B/s … ~50 MB/s
+    function sample(t) {
+      const st = STATS, prof = new Float32Array(M);
+      const per = st && st.cpu && Array.isArray(st.cpu.per) ? st.cpu.per : [];
+      const n = Math.max(1, per.length);
+      const rx = st && st.net ? log01(st.net.rx || 0) : 0, tx = st && st.net ? log01(st.net.tx || 0) : 0;
+      for (let i = 0; i < M; i++) {
+        const x = i / (M - 1);
+        // Cores live in the middle 56 %, one soft peak each.
+        let v = 0;
+        for (let k = 0; k < per.length; k++) {
+          const cxk = 0.22 + 0.56 * (k + 0.5) / n, w = 0.28 / n;
+          v += (per[k] / 100) * Math.exp(-(((x - cxk) / w) ** 2));
         }
-        for (let i = 0; i < streaks.length; i++) {
-          const col = i < 8 ? PAL.accent : i < 16 ? PAL.warn : PAL.bright;
-          const b = (i % 8 + 0.5) / 8;
-          c.lineWidth = U * (0.5 + b * b * 2);
-          c.strokeStyle = rgba(col, Math.min(1, b * 1.25));
-          c.beginPath();
-          for (const s of streaks[i]) {
-            c.moveTo(s.px, s.py); c.lineTo(s.sx, s.sy);
-            if (b > 0.76) halo(c, col, s.sx, s.sy, 9 * U * b, 0.47 * b);
-          }
+        v += rx * 0.55 * Math.exp(-(((x - 0.12) / 0.05) ** 2)) + tx * 0.55 * Math.exp(-(((x - 0.88) / 0.05) ** 2));
+        // A little texture so quiet lines still read as alive.
+        v += 0.035 * (noise3(i * 0.18, t * 0.6, 3) + 1) * Math.sin(Math.PI * x) ** 2;
+        prof[i] = v;
+      }
+      return prof;
+    }
+    return {
+      label: "SIGNAL",
+      init() { if (!rows.length) for (let i = 0; i < ROWS; i++) rows.push(new Float32Array(M)); },
+      stir(x, y, vx, vy, down) { if (down) tiltT = clamp(tiltT + vy / H * 0.02, 0.15, 0.95); },
+      tap() {},
+      frame(c, dt, t) {
+        acc += dt;
+        while (acc >= EVERY) { acc -= EVERY; rows.shift(); rows.push(sample(t)); }
+        tilt = lerp(tilt, tiltT, 1 - Math.exp(-dt * 4));
+        clear(c);
+        const phase = acc / EVERY;                  // smooth scroll between lines
+        const top = H * (0.32 - tilt * 0.14), bot = H * 0.93, amp = Math.min(W, H) * (0.18 + tilt * 0.1);
+        c.lineJoin = "round";
+        // Oldest (far, top) first; each line masks the ones behind it.
+        for (let r = 0; r < ROWS; r++) {
+          const d = (r - phase + 1) / ROWS;          // 0 far … 1 near
+          if (d <= 0) continue;
+          const depth = d ** 1.6;
+          const y0 = lerp(top, bot, depth), wide = lerp(0.42, 0.94, depth) * W, x0 = (W - wide) / 2;
+          const prof = rows[r], a = amp * lerp(0.35, 1, depth);
+          c.beginPath(); c.moveTo(x0, y0);
+          for (let i = 0; i < M; i++) c.lineTo(x0 + wide * i / (M - 1), y0 - prof[i] * a);
+          c.lineTo(x0 + wide, y0);
+          c.fillStyle = rgba(PAL.bg, 1); c.fill();
+          let peak = 0; for (let i = 0; i < M; i++) peak = Math.max(peak, prof[i]);
+          const newest = r === ROWS - 1;
+          const col = newest ? PAL.accent : mix(PAL.dim, peak > 0.75 ? HEAT[heatIdx(peak * 100)] : PAL.fg, depth);
+          c.strokeStyle = rgba(col, lerp(0.25, 0.95, depth)); c.lineWidth = lerp(0.7, 1.7, depth) * U;
           c.stroke();
         }
       },
       hud() {
-        const net = STATS && STATS.net;
-        return `${heading("WARP")}<div class="amb-sub">${net ? `↓ ${fmt(net.rx || 0)} · ↑ ${fmt(net.tx || 0)}` : "Waiting for stats…"}</div>
-          <div class="amb-hint">Drag to steer · Tap to boost</div>`;
+        const st = STATS, fmt = (b) => (b >= 1e6 ? (b / 1e6).toFixed(1) + " MB/s" : b >= 1e3 ? (b / 1e3).toFixed(0) + " KB/s" : (b | 0) + " B/s");
+        return `${heading("SIGNAL")}<div class="amb-sub">${st && st.cpu ? `${st.cpu.per.length} cores · CPU ${st.cpu.avg.toFixed(0)}%` : "waiting for stats…"}${st && st.net ? ` · ↓ ${fmt(st.net.rx || 0)} · ↑ ${fmt(st.net.tx || 0)}` : ""}</div>
+          <div class="amb-sub">peaks = cores · left = download · right = upload · one line per second</div>
+          <div class="amb-hint">Drag up/down to tilt</div>`;
       },
     };
   })();
@@ -1420,15 +1398,201 @@
     };
   })();
 
+  // ══════════════════════════════════════════════════════════════
+  // TESSERACT — a slowly turning 4D hypercube whose eight cubic cells
+  // hold every running process (up to 400). Process groups are packed
+  // into cells as clusters of lattice points coloured by CPU. Drag to
+  // orbit, pinch / scroll to zoom, tap empty space to dive toward the
+  // nearest cluster; names fade in once you're close enough to read
+  // them. Tap a point for its process card.
+  // ══════════════════════════════════════════════════════════════
+  const tesseract = (() => {
+    const V = [], E = [];
+    for (let i = 0; i < 16; i++) V.push([i & 1 ? 1 : -1, i & 2 ? 1 : -1, i & 4 ? 1 : -1, i & 8 ? 1 : -1]);
+    for (let i = 0; i < 16; i++) for (let b = 0; b < 4; b++) { const j = i ^ (1 << b); if (i < j) E.push([i, j]); }
+    // Cell = the cube where coordinate `a` is pinned to side `sd`.
+    const CELLS = [];
+    for (let a = 0; a < 4; a++) for (const sd of [-1, 1]) CELLS.push({ a, sd, used: new Uint8Array(125), n: 0 });
+    const N = 5, CAP = N * N * N;
+    const pts = new Map(), groupCell = new Map();
+    let ts = 0, rot = 0, yaw = 0.7, pitch = 0.32, vyaw = 0.06, vpitch = 0;
+    let zoom = 1, zoomT = 1, focus = null, fx = 0, fy = 0, fz = 0, hover = null, F = 1;
+    const vp = V.map(() => [0, 0, 0, 0]);
+
+    // Sticky placement: a process keeps its lattice point for life;
+    // a group's members probe outward from one start index so they sit
+    // together, and a new group goes to the emptiest cell.
+    function sync() {
+      if (PROCS.ts === ts) return;
+      ts = PROCS.ts;
+      const live = new Set();
+      for (const r of PROCS.rows) live.add(r.pid);
+      for (const [pid, pt] of pts) if (!live.has(pid)) { const cl = CELLS[pt.cell]; cl.used[pt.slot] = 0; cl.n--; pts.delete(pid); }
+      for (const r of PROCS.rows) {
+        let pt = pts.get(r.pid);
+        if (!pt) {
+          let ci = groupCell.get(r.name);
+          if (ci == null || CELLS[ci].n >= CAP) {
+            ci = 0; CELLS.forEach((cl, i) => { if (cl.n < CELLS[ci].n) ci = i; });
+            if (CELLS[ci].n >= CAP) continue;
+            groupCell.set(r.name, ci);
+          }
+          const cl = CELLS[ci];
+          let slot = hash(r.name) % CAP;
+          while (cl.used[slot]) slot = (slot + 1) % CAP;
+          cl.used[slot] = 1; cl.n++;
+          const q = [slot % N, ((slot / N) | 0) % N, (slot / (N * N)) | 0].map((k) => (k / (N - 1) * 2 - 1) * 0.68);
+          const p4 = [0, 0, 0, 0]; let qi = 0;
+          for (let ax = 0; ax < 4; ax++) p4[ax] = ax === cl.a ? cl.sd : q[qi++];
+          pt = { pid: r.pid, cell: ci, slot, p4, sx: 0, sy: 0, z: 0, s: 0, cpu: 0, vis: false };
+          pts.set(r.pid, pt);
+        }
+        pt.name = r.name; pt.user = r.user; pt.cpuT = r.cpu; pt.mem = r.mem;
+      }
+      for (const name of [...groupCell.keys()]) if (!PROCS.byName.has(name) && ![...pts.values()].some((p) => p.name === name)) groupCell.delete(name);
+    }
+
+    // 4D rotate (XW + ZW planes), perspective into 3D, orbit camera,
+    // perspective onto the screen. Writes into `o` to avoid garbage.
+    const cw = [0, 0];
+    function project(p, o) {
+      const ca = Math.cos(rot), sa = Math.sin(rot), cb = Math.cos(rot * 0.62), sb = Math.sin(rot * 0.62);
+      let x = p[0] * ca - p[3] * sa, w = p[0] * sa + p[3] * ca;
+      let z = p[2] * cb - w * sb; w = p[2] * sb + w * cb;
+      const k = 1.9 / (2.9 - w);
+      x *= k; let y = p[1] * k; z *= k;
+      x -= fx; y -= fy; z -= fz;
+      const cy = Math.cos(yaw), sy = Math.sin(yaw), cp = Math.cos(pitch), sp = Math.sin(pitch);
+      const x1 = x * cy + z * sy, z1 = -x * sy + z * cy;
+      const y2 = y * cp - z1 * sp, z2 = y * sp + z1 * cp;
+      const d = 4.4 / zoom + z2;
+      o[3] = w;
+      if (d < 0.08) { o[2] = -1; return o; }
+      o[0] = W / 2 + x1 / d * F; o[1] = H / 2 + y2 / d * F; o[2] = d;
+      cw[0] = x; cw[1] = z;
+      return o;
+    }
+    // 3D (post-4D) position of a point, for following a dive target.
+    function world(p) {
+      const ca = Math.cos(rot), sa = Math.sin(rot), cb = Math.cos(rot * 0.62), sb = Math.sin(rot * 0.62);
+      const x = p[0] * ca - p[3] * sa; let w = p[0] * sa + p[3] * ca;
+      const z = p[2] * cb - w * sb; w = p[2] * sb + w * cb;
+      const k = 1.9 / (2.9 - w);
+      return [x * k, p[1] * k, z * k];
+    }
+    function pick(x, y, rad) {
+      let best = null, bd = rad * rad;
+      for (const pt of pts.values()) {
+        if (!pt.vis) continue;
+        const d = (pt.sx - x) ** 2 + (pt.sy - y) ** 2;
+        if (d < bd) { bd = d; best = pt; }
+      }
+      return best;
+    }
+    const tmp = [0, 0, 0, 0];
+    return {
+      label: "TESSERACT",
+      enter() { procsOn(true, true); },
+      leave() { procsOn(false); },
+      init(w, h) { F = Math.min(w, h) * 1.25; },
+      reset() { zoomT = 1; focus = null; },
+      stir(x, y, vx, vy, down) {
+        if (down) { vyaw = vx / W * 3; vpitch = vy / H * 2; }
+        else hover = pick(x, y, 18 * U);
+      },
+      pinch(r) { zoomT = clamp(zoomT * r, 0.6, 16); },
+      wheel(r) { zoomT = clamp(zoomT * r, 0.6, 16); },
+      tap(x, y) {
+        const hit = pick(x, y, Math.max(16 * U, 6 * U * zoom));
+        if (hit) { openCard(hit.name); focus = hit; zoomT = Math.max(zoomT, 3.5); return; }
+        closeCard();
+        const near = pick(x, y, Math.min(W, H) * 0.25);
+        if (near) { focus = near; zoomT = clamp(zoomT * 1.9, 1, 16); }
+        else { focus = null; zoomT = 1; }
+      },
+      frame(c, dt) {
+        sync();
+        zoom = lerp(zoom, zoomT, 1 - Math.exp(-dt * 3));
+        rot += dt * 0.16 / zoom ** 1.3;          // holds still-ish when you're inside
+        yaw += vyaw * dt; pitch = clamp(pitch + vpitch * dt, -1.2, 1.2);
+        vyaw = lerp(vyaw, 0.05 / zoom, 1 - Math.exp(-dt * 1.5)); vpitch *= Math.exp(-dt * 3);
+        const tgt = focus && pts.has(focus.pid) ? world(focus.p4) : [0, 0, 0];
+        if (focus && !pts.has(focus.pid)) focus = null;
+        const kf = 1 - Math.exp(-dt * 3);
+        fx = lerp(fx, tgt[0], kf); fy = lerp(fy, tgt[1], kf); fz = lerp(fz, tgt[2], kf);
+
+        clear(c);
+        halo(c, PAL.deep, W / 2, H / 2, Math.min(W, H) * 0.7, 0.12);
+        // Hypercube frame: inner (w<0) and outer cubes tinted apart.
+        V.forEach((v, i) => project(v, vp[i]));
+        c.lineWidth = 1.3 * U;
+        for (const [i, j] of E) {
+          const a = vp[i], b = vp[j];
+          if (a[2] < 0 || b[2] < 0) continue;
+          c.strokeStyle = rgba(mix(PAL.ice, PAL.accent, (a[3] + b[3] + 2) / 4), 0.42);
+          c.beginPath(); c.moveTo(a[0], a[1]); c.lineTo(b[0], b[1]); c.stroke();
+        }
+        for (const a of vp) if (a[2] > 0) dot(c, a[0], a[1], 2.4 * U, PAL.ice, 0.8);
+
+        // Processes. Size follows perspective; colour and glow follow CPU.
+        const labels = [];
+        c.globalCompositeOperation = glow();
+        for (const pt of pts.values()) {
+          pt.cpu = lerp(pt.cpu, pt.cpuT || 0, 1 - Math.exp(-dt * 2.5));
+          project(pt.p4, tmp);
+          pt.vis = tmp[2] > 0 && tmp[0] > -40 && tmp[0] < W + 40 && tmp[1] > -40 && tmp[1] < H + 40;
+          if (!pt.vis) continue;
+          pt.sx = tmp[0]; pt.sy = tmp[1]; pt.z = tmp[2];
+          const h = heatOf(pt.cpu), col = HEAT[heatIdx(pt.cpu)];
+          const r = clamp((0.016 + h * 0.022) * F / tmp[2], 0.9 * U, (7 + h * 7) * U);
+          const fog = clamp(1.6 - tmp[2] / (4.4 / zoom + 1.5), 0.25, 1);
+          if (h > 0.15 || pt === hover || (card.name && pt.name === card.name)) halo(c, col, pt.sx, pt.sy, r * 6, (0.2 + h * 0.6) * fog);
+          dot(c, pt.sx, pt.sy, r, col, 0.9 * fog);
+          pt.r = r;
+          if (zoom > 1.7 && r > 2.6 * U) labels.push(pt);
+        }
+        c.globalCompositeOperation = "source-over";
+        if (hover && hover.vis) { c.strokeStyle = rgba(PAL.bright, 0.8); c.lineWidth = 1.2 * U; c.beginPath(); c.arc(hover.sx, hover.sy, hover.r + 5 * U, 0, TAU); c.stroke(); }
+
+        // Names once you're close: nearest/busiest first, no overlaps.
+        if (labels.length) {
+          labels.sort((a, b) => b.r - a.r || b.cpu - a.cpu);
+          c.font = `600 ${Math.round(11 * U)}px ${FONT}`; c.textAlign = "left"; c.lineJoin = "round";
+          const taken = [], alpha = clamp((zoom - 1.7) * 1.2, 0, 1);
+          for (const pt of labels) {
+            if (taken.length >= 48) break;
+            const txt = pt.cpu >= 1 ? `${pt.name} ${pt.cpu.toFixed(0)}%` : pt.name;
+            const w = c.measureText(txt).width, x = pt.sx + pt.r + 4 * U, y = pt.sy + 4 * U, hgt = 13 * U;
+            if (taken.some((b) => x < b[2] && x + w > b[0] && y - hgt < b[3] && y > b[1])) continue;
+            taken.push([x, y - hgt, x + w, y]);
+            c.lineWidth = 3 * U; c.strokeStyle = rgba(PAL.bg, 0.85 * alpha); c.strokeText(txt, x, y);
+            c.fillStyle = rgba(mix(HEAT[heatIdx(pt.cpu)], PAL.bright, 0.4), alpha); c.fillText(txt, x, y);
+          }
+        }
+      },
+      hud() {
+        const busy = [...pts.values()].filter((p) => p.cpu >= 1).length;
+        return `${heading("TESSERACT")}<div class="amb-sub">${pts.size} processes in 8 cells · ${busy} using CPU · zoom ${zoom.toFixed(1)}×</div>
+          ${heatKey(HEAT)}
+          ${zoomT > 1.05 || focus ? `<button class="amb-badge amb-reset" data-amb-action="scene-reset">RESET VIEW</button>` : ""}
+          <div class="amb-hint">Drag to orbit · pinch / scroll to zoom · tap to dive · tap a point to inspect</div>`;
+      },
+    };
+  })();
+
   // ── Scene registry + persistence ────────────────────────────────
-  const SCENES = { neural, threats, flow, warp, sonar, cipher };
+  const SCENES = { neural, threats, flow, signal, tesseract, sonar, cipher };
   const ORDER = Object.keys(SCENES);
-  const AUTO_MS = 5 * 60 * 1000;
+  const ALIAS = { warp: "signal" };   // renamed scenes keep old links/settings working
+  const AUTO_STEPS = [1, 2, 5, 10, 15, 30, 60];
+  let autoMin = (() => { try { const v = +localStorage.getItem("kiosk.ambient.autoMin"); return AUTO_STEPS.includes(v) ? v : 5; } catch (e) { return 5; } })();
   let sceneId = (() => {
     try {
-      const q = new URLSearchParams(location.search).get("scene");
+      let q = new URLSearchParams(location.search).get("scene");
+      q = ALIAS[q] || q;
       if (ORDER.includes(q)) return q;
-      const s = localStorage.getItem("kiosk.ambient.scene");
+      let s = localStorage.getItem("kiosk.ambient.scene");
+      s = ALIAS[s] || s;
       return ORDER.includes(s) ? s : "neural";
     } catch (e) { return "neural"; }
   })();
@@ -1489,7 +1653,7 @@
     raf = requestAnimationFrame(loop);
     const dt = clamp((now - last) / 1000, 0.001, 0.05);
     last = now;
-    if (auto && now - lastSwitch > AUTO_MS) step(1);
+    if (auto && now - lastSwitch > autoMin * 60000) step(1);
     ctx.save(); scene.frame(ctx, dt, now / 1000); ctx.restore();
     if (!hudAt || now - hudAt > 1000) {
       hudAt = now;
@@ -1516,7 +1680,8 @@
     if (!dockEl) return;
     root.dataset.scene = sceneId;
     dockEl.innerHTML = ORDER.map((id) => `<button class="amb-chip${id === sceneId ? " on" : ""}" data-scene="${id}">${SCENES[id].label}</button>`).join("")
-      + `<button class="amb-chip amb-auto${auto ? " on" : ""}" data-amb-action="auto" title="Rotate scenes every 5 minutes">↻ AUTO</button>`;
+      + `<button class="amb-chip amb-auto${auto ? " on" : ""}" data-amb-action="auto" title="Rotate scenes automatically">↻ AUTO</button>`
+      + (auto ? `<button class="amb-chip amb-interval" data-amb-action="interval" title="Time between scenes — tap to change">${autoMin} MIN</button>` : "");
   }
   function showDock() {
     if (!dockEl) return;
@@ -1557,6 +1722,12 @@
       if (b.dataset.ambAction === "close-card") { closeCard(); return; }
       if (b.dataset.scene) setScene(b.dataset.scene);
       else if (b.dataset.ambAction === "auto") toggleAuto();
+      else if (b.dataset.ambAction === "interval") {
+        autoMin = AUTO_STEPS[(AUTO_STEPS.indexOf(autoMin) + 1) % AUTO_STEPS.length];
+        try { localStorage.setItem("kiosk.ambient.autoMin", String(autoMin)); } catch (err) {}
+        lastSwitch = performance.now(); renderDock(); showDock();
+      }
+      else if (b.dataset.ambAction === "scene-reset") sceneCall("reset");
       else if (b.dataset.ambAction === "enable-threats") enableThreatFeed();
       else if (b.dataset.ambAction === "settings" && window.__kioskOpenSettings) window.__kioskOpenSettings();
     });
@@ -1565,27 +1736,45 @@
   // ── Pointer: stir on drag (touch) or hover (mouse), tap = short click.
   // pointerdown/up stop propagating so the global swipe-to-change-theme
   // gesture in app.js doesn't fire while you're playing with a scene.
-  const ptr = { x: 0, y: 0, t: 0, down: false, sx: 0, sy: 0, st: 0 };
+  // Two fingers down = pinch (routed to scene.pinch, no stir/tap).
+  const ptr = { x: 0, y: 0, t: 0, down: false, sx: 0, sy: 0, st: 0, pinch: 0 };
+  const touches = new Map();
+  const spread = () => { const [a, b] = [...touches.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
   canvas.addEventListener("pointerdown", (e) => {
     stop(e);
+    touches.set(e.pointerId, { x: e.clientX * DPR, y: e.clientY * DPR });
+    if (touches.size === 2) { ptr.pinch = spread(); ptr.down = false; return; }
     ptr.down = true; ptr.x = ptr.sx = e.clientX * DPR; ptr.y = ptr.sy = e.clientY * DPR; ptr.t = ptr.st = performance.now();
     try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
     showDock();
   });
   canvas.addEventListener("pointermove", (e) => {
     const now = performance.now(), x = e.clientX * DPR, y = e.clientY * DPR;
+    if (touches.has(e.pointerId)) touches.set(e.pointerId, { x, y });
+    if (touches.size === 2 && ptr.pinch) {
+      const d = spread(), [a, b] = [...touches.values()];
+      sceneCall("pinch", d / ptr.pinch, (a.x + b.x) / 2, (a.y + b.y) / 2);
+      ptr.pinch = d; return;
+    }
     const dt = Math.max(8, now - ptr.t) / 1000;
-    if ((ptr.down || e.pointerType === "mouse") && ptr.t) sceneCall("stir", x, y, (x - ptr.x) / dt, (y - ptr.y) / dt);
+    if ((ptr.down || e.pointerType === "mouse") && ptr.t) sceneCall("stir", x, y, (x - ptr.x) / dt, (y - ptr.y) / dt, ptr.down);
     ptr.x = x; ptr.y = y; ptr.t = now;
     if (e.pointerType === "mouse") showDock();
   });
   const up = (e) => {
     stop(e);
+    touches.delete(e.pointerId);
+    if (ptr.pinch) { if (!touches.size) ptr.pinch = 0; ptr.down = false; return; }
     if (ptr.down && performance.now() - ptr.st < 350 && Math.hypot(ptr.x - ptr.sx, ptr.y - ptr.sy) < 12 * DPR) sceneCall("tap", ptr.x, ptr.y);
     ptr.down = false;
   };
   canvas.addEventListener("pointerup", up);
-  canvas.addEventListener("pointercancel", (e) => { stop(e); ptr.down = false; });
+  canvas.addEventListener("pointercancel", (e) => { stop(e); touches.delete(e.pointerId); ptr.down = false; if (!touches.size) ptr.pinch = 0; });
+  canvas.addEventListener("wheel", (e) => {
+    if (!active || !scene.wheel) return;
+    e.preventDefault();
+    scene.wheel(Math.exp(-e.deltaY * 0.0015), e.clientX * DPR, e.clientY * DPR);
+  }, { passive: false });
 
   // ←/→ cycle scenes, R toggles auto-rotate. The global key router in
   // layouts.js doesn't use these in the live layer, and we bail when any

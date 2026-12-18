@@ -35,7 +35,7 @@
   font-variant-numeric: tabular-nums; line-height: 1.55;
   text-shadow: 0 0 6px var(--bg), 0 1px 2px var(--bg) !important;
 }
-.layout-ambient:is([data-scene="flow"], [data-scene="warp"], [data-scene="cipher"]) .amb-hud::before {
+.layout-ambient:is([data-scene="flow"], [data-scene="signal"], [data-scene="tesseract"], [data-scene="cipher"]) .amb-hud::before {
   content: ""; position: absolute; pointer-events: none;
   inset: calc(-1 * var(--amb-y)) -11em -6em calc(-1 * var(--amb-x));
   background: radial-gradient(ellipse at top left, var(--bg) 22%, color-mix(in srgb, var(--bg) 86%, transparent) 45%, transparent 74%);
@@ -211,3 +211,6 @@
   .amb-card { width: min(21em, 46vw); font-size: 11px; padding: 0.6em 0.8em; }
   .amb-heatkey { display: none; }
 }
+
+.amb-reset { position: relative; margin-top: 0.5em; font-size: 0.8em; pointer-events: auto; cursor: pointer; color: var(--fg); }
+.amb-interval { min-width: 5.5em; }
