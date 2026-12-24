@@ -10,7 +10,7 @@ Humans can follow this playbook too.
 | ----- | ------- | ----- |
 | Server | `metrics.py` | Python + psutil, background samplers, HTTP on `127.0.0.1:8765` by default, serves `index.html` and allowlisted static files |
 | Dashboard | `static/app.js`, `static/layouts.js`, `static/fleet.js` | default layout + refresh, layout picker + keys + widgets, fleet views |
-| Ambient | `static/ambient.js`, `static/ambient.css`, `static/ambient-map.js` | canvas scenes and map data (key `0`) |
+| Ambient | `static/ambient.js`, `static/ambient.css`, `static/ambient-map.js`, `static/ambient-map-detail.js` | canvas scenes and map data (key `0`) |
 | Themes | `static/style.css`, `static/themes.css` | base variables and overrides |
 | Threat feed | `threats.py`, `assets/country-centroids.json` | opt-in, with local fail2ban bans if readable |
 | Multi-node | `fleet.py`, `agent/vigosk_agent.py` | hub and agent — see `docs/MULTINODE.md` |
@@ -180,7 +180,7 @@ changes. Check the result in a browser.
 
 Keep `vigosk-config.json` ignored and machine details out of source and
 screenshots. Redact hosts, guests, IPs, users and locations. Threat origins
-use country centroids and /24-masked IPv4 addresses. Stored weather coordinates
+use city positions rounded to 0.1°, region names and /24-masked IPv4 addresses. Stored weather coordinates
 also supply HOME rounded to 0.1° even with weather disabled.
 
 ## 5. Example requests

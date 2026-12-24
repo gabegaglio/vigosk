@@ -695,10 +695,14 @@
 
   // ══════════════════════════════════════════════════════════════
   // THREATS — dot-matrix world map with live attack origins.
-  // Origins are real (blocklist.de reports, geolocated per country)
-  // when the feed is enabled; targets for global reports are
+  // Origins are real (blocklist.de reports, geolocated per city and
+  // grouped into one hotspot per state / province) when the feed is
+  // enabled; targets for global reports are
   // illustrative cloud regions, while local fail2ban bans land on
   // HOME. With the feed off, a labelled simulation runs instead.
+  // The map zooms (pinch / wheel / double-tap, drag to pan): land dots
+  // get finer in steps, borders and region names appear, and state
+  // hotspots split into the cities behind them.
   // ══════════════════════════════════════════════════════════════
   const threats = (() => {
     const WORLD = window.VIGOSK_WORLD;
@@ -722,18 +726,81 @@
     const SW = SIM.reduce((a, s) => a + s[3], 0);
     const SIMKINDS = [["ssh", 5], ["mail", 3], ["bot", 2], ["web", 1], ["other", 1]];
 
-    let land = null, mapX = 0, mapY = 0, mapW = 0, mapH = 0, cell = 0, base = null;
-    let labels = [], arcs = [], rings = [], queue = [], ticker = [], hot = new Map(), heat = null, heatKind = null;
+    let mapX = 0, mapY = 0, mapW = 0, mapH = 0, cell = 0, base = null;
+    let labels = [], arcs = [], rings = [], queue = [], ticker = [], hot = new Map(), spots = new Map();
     let seq = 0, info = null, mode = "connecting", pollTimer = 0, rateAcc = 0, simAcc = 0, released = 0;
     // Real reports from the last hour; replayed when the live queue runs
     // dry between polls so the map never goes quiet (still real origins).
-    const recent = [], heated = [];
+    const recent = [];
+
+    // Dot grids, coarse → fine; each keeps its own heat so a hotspot is
+    // always a few dots wide on screen, i.e. tighter the closer you look.
+    const grids = [];
+    function addGrid(cols, rows, mask) {
+      grids.push({ cols, rows, land: mask, heat: new Float32Array(mask.length), kind: new Uint8Array(mask.length), heated: [], owed: 0 });
+    }
+    const unpack = (bits, n) => {
+      const bin = atob(bits), m = new Uint8Array(n);
+      for (let k = 0; k < n; k++) m[k] = (bin.charCodeAt(k >> 3) >> (k & 7)) & 1;
+      return m;
+    };
+
+    // View: screen = map px · z + (x, y), where map px is the whole-world
+    // layout. V is on screen now, G is where it's gliding to.
+    const ZMAX = 16, V = { z: 1, x: 0, y: 0 }, G = { z: 1, x: 0, y: 0 };
+    let vw = 0, vh = 0, drawn = "", borders = null, detail = 0;
+    let dragAt = -1, dragX = 0, dragY = 0, flingX = 0, flingY = 0, movedAt = 0, touchedAt = 0, tapT = 0, tapX = 0, tapY = 0, labelAt = 0;
+    const sx = (x) => x * V.z + V.x, sy = (y) => y * V.z + V.y;
+    const fit = (g) => { g.x = clamp(g.x, vw - vw * g.z, 0); g.y = clamp(g.y, vh - vh * g.z, 0); };
+    function zoomTo(z, x, y) {
+      const z1 = clamp(z, 1, ZMAX), k = z1 / G.z;
+      G.x = x - (x - G.x) * k; G.y = y - (y - G.y) * k; G.z = z1; fit(G);
+    }
+    function pan(dx, dy) { G.x += dx; G.y += dy; fit(G); }
+    const snap = () => { V.z = G.z; V.x = G.x; V.y = G.y; };
+    const touched = () => { touchedAt = performance.now(); };
+    const home = () => { G.z = 1; G.x = G.y = flingX = flingY = 0; };
+    const level = () => clamp(Math.round(Math.log2(V.z)), 0, grids.length - 1);
+
+    // The fine mask is only fetched once this scene has been opened. If
+    // that fails, zooming still works with the coarse dots.
+    function loadDetail() {
+      if (detail || !WORLD) return;
+      detail = 1;
+      const el = document.createElement("script");
+      el.src = "static/ambient-map-detail.js";
+      el.onerror = () => { detail = 0; el.remove(); };
+      el.onload = () => {
+        const D = window.VIGOSK_WORLD_DETAIL;
+        if (!D) return;
+        let cols = WORLD.cols * D.scale, rows = WORLD.rows * D.scale, m = unpack(D.bits, cols * rows);
+        const fine = [[cols, rows, m]];
+        for (let f = D.scale; f > 2; f /= 2) {
+          const c2 = cols / 2, r2 = rows / 2, n = new Uint8Array(c2 * r2);
+          for (let k = 0; k < m.length; k++) if (m[k]) n[((k / cols | 0) >> 1) * c2 + ((k % cols) >> 1)] = 1;
+          cols = c2; rows = r2; m = n; fine.unshift([cols, rows, m]);
+        }
+        for (const g of fine) addGrid(...g);
+        // Lon/lat → 0…1 across the map, with a bounding box for culling.
+        borders = D.borders.map((b) => {
+          const pts = new Float32Array(b.length), box = [1, 1, 0, 0];
+          let lon = 0, lat = 0;
+          for (let i = 0; i < b.length; i += 2) {
+            lon += b[i] / 20; lat += b[i + 1] / 20;
+            const x = pts[i] = (lon + 180) / 360, y = pts[i + 1] = (WORLD.latN - lat) / (WORLD.latN - WORLD.latS);
+            box[0] = Math.min(box[0], x); box[1] = Math.min(box[1], y); box[2] = Math.max(box[2], x); box[3] = Math.max(box[3], y);
+          }
+          return { pts, box };
+        });
+        // Warm the new grids with what's already on the map.
+        for (const h of spots.values()) addHeat(h.lat, h.lon, h.kind, Math.min(1, h.n * 0.25), 1);
+        drawn = "";
+      };
+      document.head.appendChild(el);
+    }
 
     if (WORLD) {
-      const bin = atob(WORLD.bits);
-      land = new Uint8Array(WORLD.cols * WORLD.rows);
-      for (let k = 0; k < land.length; k++) land[k] = (bin.charCodeAt(k >> 3) >> (k & 7)) & 1;
-      heat = new Float32Array(land.length); heatKind = new Uint8Array(land.length);
+      addGrid(WORLD.cols, WORLD.rows, unpack(WORLD.bits, WORLD.cols * WORLD.rows));
     }
     const proj = (lat, lon) => [mapX + ((lon + 180) / 360) * mapW, mapY + ((WORLD.latN - lat) / (WORLD.latN - WORLD.latS)) * mapH];
     const pick = (list, total) => { let r = Math.random() * total; for (const x of list) { r -= x[3] !== undefined ? x[3] : x[1]; if (r <= 0) return x; } return list[0]; };
@@ -744,7 +811,7 @@
     let landBox = null;
     function layout(w, h) {
       if (!WORLD) return;
-      const ratio = WORLD.cols / WORLD.rows;
+      const ratio = WORLD.cols / WORLD.rows, land = grids[0].land;
       // As large as possible without clipping any land: fit the box that
       // actually contains land (measured from the mask) edge to edge in
       // the tighter direction — full height on wide strips, full width on
@@ -768,60 +835,224 @@
         k.tail = rgba(k.col, 0); k.mid = rgba(k.col, 0.58); k.track = rgba(k.col, 0.18);
       }
       base = document.createElement("canvas"); base.width = w; base.height = h;
+      // Keep looking at the same place across a resize or theme change.
+      if (vw) for (const g of [V, G]) { g.x *= w / vw; g.y *= h / vh; }
+      vw = w; vh = h; fit(V); fit(G); drawn = "";
+    }
+
+    // Thousands of land dots change every frame of a zoom, which is slow
+    // as canvas paths. Write them as pixels instead: one antialiased dot,
+    // prepared at 8 × 8 sub-pixel offsets so motion stays smooth.
+    let stampEl = null, stampImg = null, stampPx = null;
+    function stampDots(b, { cols, land }, s, x0, y0, q0, q1, r0, r1, col, shade) {
+      if (!stampEl || stampEl.width !== vw || stampEl.height !== vh) {
+        stampEl = document.createElement("canvas"); stampEl.width = vw; stampEl.height = vh;
+        stampImg = stampEl.getContext("2d").createImageData(vw, vh);
+        stampPx = new Uint32Array(stampImg.data.buffer);
+      }
+      const rad = s * 0.31, N = Math.ceil(rad * 2) + 2, masks = [];
+      for (let k = 0; k < 64; k++) {
+        const m = new Uint8Array(N * N), cx = rad + 0.5 + (k & 7) / 8, cy = rad + 0.5 + (k >> 3) / 8;
+        for (let i = 0; i < m.length; i++) m[i] = clamp(rad + 0.5 - Math.hypot(i % N + 0.5 - cx, (i / N | 0) + 0.5 - cy), 0, 1) * 255;
+        masks.push(m);
+      }
+      const px = stampPx, rgb = (col[2] & 255) << 16 | (col[1] & 255) << 8 | col[0] & 255;
+      px.fill(0);
+      for (let r = r0; r <= r1; r++) {
+        const top = y0 + (r + 0.5) * s - rad - 0.5, ty = Math.floor(top), my = (top - ty) * 8 | 0;
+        for (let q = q0; q <= q1; q++) {
+          if (!land[r * cols + q]) continue;
+          const left = x0 + (q + 0.5) * s - rad - 0.5, tx = Math.floor(left);
+          const m = masks[my * 8 + ((left - tx) * 8 | 0)], a = shade(q, r);
+          for (let v = 0, i = 0; v < N; v++) for (let u = 0; u < N; u++, i++) {
+            const x = tx + u, y = ty + v;
+            if (m[i] && x >= 0 && y >= 0 && x < vw && y < vh) px[y * vw + x] = (m[i] * a | 0) << 24 | rgb;
+          }
+        }
+      }
+      stampEl.getContext("2d").putImageData(stampImg, 0, 0);
+      b.drawImage(stampEl, 0, 0);
+    }
+
+    // Land, graticule and borders for the current view; redrawn only when
+    // the view moves.
+    function drawBase(L) {
+      const key = `${L}|${V.z}|${V.x}|${V.y}`;
+      if (key === drawn) return;
+      drawn = key;
+      const w = vw, h = vh, x0 = sx(mapX), y0 = sy(mapY), mw = mapW * V.z, mh = mapH * V.z;
       const b = base.getContext("2d", { alpha: false });
       clear(b);
       halo(b, PAL.deep, w / 2, h / 2, mapW * 0.58, 0.13);
       // Latitude / longitude lines and edge ticks behind the land.
+      const fine = V.z > 3 ? 3 : 1;
       b.strokeStyle = rgba(PAL.ice, 0.115); b.lineWidth = U * 0.8;
       b.beginPath();
-      for (let lon = -180; lon <= 180; lon += 30) {
-        const [x] = proj(0, lon);
-        b.moveTo(x, mapY); b.lineTo(x, mapY + mapH);
+      for (let lon = -180; lon <= 180; lon += 30 / fine) {
+        const x = sx(proj(0, lon)[0]);
+        b.moveTo(x, y0); b.lineTo(x, y0 + mh);
       }
-      for (let lat = -45; lat <= 75; lat += 15) {
-        const [, y] = proj(lat, 0);
-        b.moveTo(mapX, y); b.lineTo(mapX + mapW, y);
+      for (let lat = -45; lat <= 75; lat += 15 / fine) {
+        const y = sy(proj(lat, 0)[1]);
+        b.moveTo(x0, y); b.lineTo(x0 + mw, y);
         b.fillStyle = rgba(PAL.accent, 0.52);
-        b.fillRect(mapX, y, 6 * U, U); b.fillRect(mapX + mapW - 6 * U, y, 6 * U, U);
+        b.fillRect(x0, y, 6 * U, U); b.fillRect(x0 + mw - 6 * U, y, 6 * U, U);
       }
       b.stroke();
-      const ink = mix(PAL.ice, PAL.dim, 0.42);
-      for (let r = 0; r < WORLD.rows; r++) for (let q = 0; q < WORLD.cols; q++) {
-        if (!land[r * WORLD.cols + q]) continue;
-        dot(b, mapX + (q + 0.5) * cell, mapY + (r + 0.5) * cell, cell * 0.31, ink, 0.4 + 0.09 * Math.cos(q * 0.07 + r * 0.13));
+      const { cols, rows, land } = grids[L], s = mw / cols, f = WORLD.cols / cols;
+      const col = mix(PAL.ice, PAL.dim, 0.42);
+      const q0 = Math.max(0, Math.floor(-x0 / s)), q1 = Math.min(cols - 1, Math.floor((w - x0) / s));
+      const r0 = Math.max(0, Math.floor(-y0 / s)), r1 = Math.min(rows - 1, Math.floor((h - y0) / s));
+      const shade = (q, r) => 0.4 + 0.09 * Math.cos(q * f * 0.07 + r * f * 0.13);
+      if (V.z > 1) stampDots(b, grids[L], s, x0, y0, q0, q1, r0, r1, col, shade);
+      else for (let r = r0; r <= r1; r++) for (let q = q0; q <= q1; q++) {
+        if (!land[r * cols + q]) continue;
+        dot(b, x0 + (q + 0.5) * s, y0 + (r + 0.5) * s, s * 0.31, col, shade(q, r));
+      }
+      const a = clamp((V.z - 1.4) / 1.6, 0, 1);
+      if (borders && a) {
+        b.strokeStyle = rgba(PAL.accent, 0.6 * a); b.lineWidth = 1.3 * U; b.lineJoin = "round";
+        b.beginPath();
+        for (const { pts, box } of borders) {
+          if (x0 + box[2] * mw < 0 || x0 + box[0] * mw > w || y0 + box[3] * mh < 0 || y0 + box[1] * mh > h) continue;
+          b.moveTo(x0 + pts[0] * mw, y0 + pts[1] * mh);
+          for (let i = 2; i < pts.length; i += 2) b.lineTo(x0 + pts[i] * mw, y0 + pts[i + 1] * mh);
+        }
+        b.stroke();
       }
     }
 
-    function addHeat(lat, lon, kind, amt) {
-      const q = Math.round(((lon + 180) / 360) * WORLD.cols - 0.5), r = Math.round(((WORLD.latN - lat) / (WORLD.latN - WORLD.latS)) * WORLD.rows - 0.5);
+    function addHeat(lat, lon, kind, amt, from = 0) {
       const kidx = kinds.indexOf(KIND[kind]);
-      for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
-        const x = q + dx, y = r + dy;
-        if (x < 0 || y < 0 || x >= WORLD.cols || y >= WORLD.rows) continue;
-        const k = y * WORLD.cols + x;
-        if (!land[k]) continue;
-        const w = Math.exp(-(dx * dx + dy * dy) / 3.5) * amt;
-        const cold = heat[k] < 0.02;
-        heat[k] = Math.min(1.5, heat[k] + w);
-        if (cold && heat[k] >= 0.02) heated.push(k);
-        if (w > 0.05) heatKind[k] = kidx;
+      for (let L = from; L < grids.length; L++) {
+        const { cols, rows, land, heat, kind: heatKind, heated } = grids[L];
+        const q = Math.round(((lon + 180) / 360) * cols - 0.5), r = Math.round(((WORLD.latN - lat) / (WORLD.latN - WORLD.latS)) * rows - 0.5);
+        for (let dy = -3; dy <= 3; dy++) for (let dx = -3; dx <= 3; dx++) {
+          const x = q + dx, y = r + dy;
+          if (x < 0 || y < 0 || x >= cols || y >= rows) continue;
+          const k = y * cols + x;
+          if (!land[k]) continue;
+          const w = Math.exp(-(dx * dx + dy * dy) / 3.5) * amt;
+          const cold = heat[k] < 0.02;
+          heat[k] = Math.min(1.5, heat[k] + w);
+          if (cold && heat[k] >= 0.02) heated.push(k);
+          if (w > 0.05) heatKind[k] = kidx;
+        }
+      }
+    }
+
+    // Cool one grid by the time it is owed. Only land dots above the
+    // visible threshold are listed, so nothing else needs touching.
+    function cool(g) {
+      const decay = Math.exp(-g.owed / 350), { heat, heated } = g;
+      g.owed = 0;
+      let count = 0;
+      for (const k of heated) if ((heat[k] *= decay) >= 0.02) heated[count++] = k;
+      heated.length = count;
+    }
+
+    // Halos for state (or city) hotspots, faded by `share`.
+    function drawHot(c, map, share, now) {
+      const grow = 1 + 0.22 * Math.log2(V.z);
+      for (const h of map.values()) {
+        const [bx, by] = proj(h.lat, h.lon), x = sx(bx), y = sy(by);
+        const size = h.rg ? 1.8 + Math.min(4.2, Math.sqrt(h.n) * 0.5) : 4 + Math.min(6, Math.sqrt(h.n));
+        const rad = cell * size * grow * (1 + 0.08 * Math.sin(now * 2 + h.lat));
+        if (x < -rad || y < -rad || x > vw + rad || y > vh + rad) continue;
+        halo(c, KIND[h.kind].col, x, y, rad, (0.23 + 0.5 * h.glow) * share);
+      }
+    }
+    function age(map, dt) {
+      const fade = Math.exp(-dt / 20), stale = Date.now() - 3600e3, ease = Math.exp(-dt / 3600);
+      for (const [key, h] of map) {
+        if (h.seen < stale) { map.delete(key); continue; }
+        h.glow *= fade; h.n *= ease;   // size follows roughly the last hour
+      }
+    }
+
+    // Country totals, each remembering its busiest hotspot for the label.
+    function countries() {
+      const byCc = new Map();
+      for (const h of hot.values()) {
+        const t = byCc.get(h.cc);
+        if (!t) byCc.set(h.cc, { cc: h.cc, n: h.n, peak: h });
+        else { t.n += h.n; if (h.n > t.peak.n) t.peak = h; }
+      }
+      return byCc;
+    }
+    const topOf = (byCc) => (mode === "live" && info.stats ? info.stats.top
+      : Array.from(byCc.values()).sort((a, b) => b.n - a.n).slice(0, 6).map((h) => [h.cc, Math.max(1, Math.round(h.n))]));
+
+    // World view names the top countries; closer in, the busiest regions
+    // in sight. HOME gets first choice of position in crowded places.
+    const CLOSE = 2.2;
+    function placeLabels() {
+      const fs = Math.max(10 * DPR, U * 14), close = V.z >= CLOSE;
+      const was = new Set(labels.map((l) => l.text)), taken = [];
+      labels = [];
+      let want = [];
+      if (close) {
+        // Stay clear of the HUD text, and favour names already showing so
+        // they don't swap back and forth.
+        if (showInfo()) for (const el of hudEl.children) {
+          const r = el.getBoundingClientRect();
+          if (r.width) taken.push([r.left * DPR, r.top * DPR, r.right * DPR, r.bottom * DPR]);
+        }
+        const score = (h) => h.n * (was.has(h.rg || h.cc) ? 1.5 : 1);
+        want = Array.from(hot.values()).sort((a, b) => score(b) - score(a));
+      } else if (showInfo()) {
+        const byCc = countries();
+        want = topOf(byCc).slice(0, 4).map(([cc]) => byCc.get(cc)?.peak);
+      } else if (!close) return;
+      for (const h of [info?.home, ...want]) {
+        if (!h || labels.length >= 16) continue;
+        const isHome = h === info?.home, at = close && h.peak ? h.peak : h;
+        const [bx, by] = proj(at.lat, at.lon), x = sx(bx), y = sy(by);
+        if (x < 0 || y < 0 || x > vw || y > vh) continue;
+        const text = isHome ? "HOME" : close ? h.rg || h.cc : h.cc;
+        const w = fs * (0.62 * text.length + 0.9);
+        for (const off of [-fs * 2.3, fs * 2.3]) {
+          const box = [x - w / 2 - fs * 0.4, y + off - fs, x + w / 2 + fs * 0.4, y + off + fs];
+          if (close && (box[1] < 0 || box[3] > vh)) continue;
+          if (taken.some((t) => t[0] < box[2] && t[2] > box[0] && t[1] < box[3] && t[3] > box[1])) continue;
+          taken.push(box);
+          if (close) taken.push([x - cell, y - cell, x + cell, y + cell]);   // don't cover a named hotspot
+          labels.push({ text, home: isHome, bx, by, off, w }); break;
+        }
       }
     }
 
     const bez = (a, t, i) => lerp(lerp(a.A[i], a.C[i], t), lerp(a.C[i], a.B[i], t), t);
 
-    function mark(ev, history) {
+    function mark(ev, history, replay) {
       const kind = Object.hasOwn(KIND, ev.kind) ? ev.kind : "other";
       addHeat(ev.lat, ev.lon, kind, history ? 0.25 : ev.local ? 0.9 : 0.35);
-      const h = hot.get(ev.cc) || { cc: ev.cc, lat: ev.lat, lon: ev.lon, n: 0, glow: 0 };
-      h.n++; h.glow = Math.min(1, h.glow + (history ? 0.1 : 0.25)); h.kind = kind;
-      hot.set(ev.cc, h);
+      const add = history ? 0.1 : 0.25, near = `${ev.lat},${ev.lon}`;
+      const spot = spots.get(near) || { cc: ev.cc, rg: ev.rg || "", lat: ev.lat, lon: ev.lon, n: 0, glow: 0 };
+      spot.seen = Date.now(); spot.kind = kind; spot.glow = Math.min(1, spot.glow + add);
+      if (!replay) spot.n++;
+      spots.set(near, spot);
+      // One hotspot per state / province, centred on where its reports
+      // actually come from; per country when only that is known.
+      const key = ev.rg ? `${ev.cc}|${ev.rg}` : ev.cc;
+      const h = hot.get(key) || { cc: ev.cc, rg: ev.rg || "", lat: ev.lat, lon: ev.lon, n: 0, glow: 0 };
+      h.seen = Date.now();
+      // Replays only re-light a hotspot; counting them would slowly
+      // swell every region until neighbours merged.
+      if (!replay) {
+        h.n++;
+        h.lat += (ev.lat - h.lat) / h.n; h.lon += (ev.lon - h.lon) / h.n;
+      }
+      if (!h.peak || spot.n >= h.peak.n) h.peak = spot;   // busiest city, where the name goes
+      h.glow = Math.min(1, h.glow + add); h.kind = kind;
+      hot.set(key, h);
       return kind;
     }
 
-    function launch(ev) {
-      const kind = mark(ev, false);
-      const jl = (Math.random() - 0.5) * 3, jo = (Math.random() - 0.5) * 3;
+    function launch(ev, replay = false) {
+      const kind = mark(ev, false, replay);
+      const spread = ev.rg ? 0.4 : 3;   // city positions are already distinct
+      const jl = (Math.random() - 0.5) * spread, jo = (Math.random() - 0.5) * spread;
       const src = [ev.lat + jl, ev.lon + jo];
       let dst, dname;
       if (ev.local && info && info.home) { dst = [info.home.lat, info.home.lon]; dname = "HOME"; }
@@ -830,7 +1061,7 @@
       const d = Math.hypot(B[0] - A[0], B[1] - A[1]);
       arcs.push({ A, B, C: [(A[0] + B[0]) / 2, (A[1] + B[1]) / 2 - Math.min(d * 0.4, mapH * 0.35)], t: 0, dur: 1.6 + d / (mapW * 0.46), kind: KIND[kind], local: ev.local });
       rings.push({ x: A[0], y: A[1], t: 0, col: KIND[kind].col, big: false });
-      ticker.unshift({ kind, ip: ev.ip || "", cc: ev.cc, to: dname, local: ev.local, jail: ev.jail || "" });
+      ticker.unshift({ kind, ip: ev.ip || "", cc: ev.cc, rg: ev.rg || "", to: dname, local: ev.local, jail: ev.jail || "" });
       ticker.length = Math.min(ticker.length, 3);
       released++;
     }
@@ -846,7 +1077,8 @@
         if (signal.aborted || !WORLD) return;
         if (d.enabled !== info?.enabled) {
           queue.length = recent.length = ticker.length = labels.length = arcs.length = rings.length = 0;
-          hot.clear(); heated.length = 0; heat?.fill(0); released = seq = 0;
+          hot.clear(); spots.clear(); released = seq = 0;
+          for (const g of grids) { g.heated.length = 0; g.heat.fill(0); }
         }
         info = d;
         if (!d.enabled) { mode = "sim"; return; }
@@ -873,21 +1105,45 @@
     return {
       label: "THREATS",
       init(w, h) { layout(w, h); },
-      enter() { poll(); clearInterval(pollTimer); pollTimer = setInterval(poll, 10000); },
-      leave() { clearInterval(pollTimer); pollTimer = 0; request?.abort(); request = null; },
-      stir(x, y, vx, vy) {
-        if (!WORLD || !land) return;
+      enter() { loadDetail(); poll(); clearInterval(pollTimer); pollTimer = setInterval(poll, 10000); },
+      leave() { clearInterval(pollTimer); pollTimer = 0; request?.abort(); request = null; home(); snap(); },
+      reset() { home(); hudAt = 0; },
+      pinch(r, x, y, twist, dx = 0, dy = 0) {
+        touched(); flingX = flingY = 0;
+        pan(dx, dy); zoomTo(G.z * r, x, y); snap();
+      },
+      wheel(r, x, y) { touched(); flingX = flingY = 0; zoomTo(G.z * r, x, y); },
+      // Double-tap zooms in on that spot, or back out to the world.
+      tap(x, y) {
+        const now = performance.now();
+        touched(); flingX = flingY = 0;
+        if (now - tapT < 400 && Math.hypot(x - tapX, y - tapY) < 40 * DPR) {
+          tapT = 0;
+          if (G.z > 1.2) home(); else zoomTo(5, x, y);
+        } else { tapT = now; tapX = x; tapY = y; }
+      },
+      stir(x, y, vx, vy, down) {
+        if (!WORLD || !base) return;
+        if (down && G.z > 1.01) {
+          // Zoomed in, a drag moves the map (with a little momentum).
+          touched();
+          if (dragAt !== press.at) { dragAt = press.at; dragX = x - vx * 0.008; dragY = y - vy * 0.008; }
+          pan(x - dragX, y - dragY); snap();
+          dragX = x; dragY = y; movedAt = performance.now();
+          flingX = clamp(lerp(flingX, vx, 0.5), -2500, 2500); flingY = clamp(lerp(flingY, vy, 0.5), -2500, 2500);
+          return;
+        }
         // Brushing the map stirs a little static on the land dots.
-        const q = Math.floor((x - mapX) / cell), r = Math.floor((y - mapY) / cell);
+        const { cols, rows, land, heat, kind: heatKind, heated } = grids[level()], s = mapW * V.z / cols;
+        const q = Math.floor((x - sx(mapX)) / s), r = Math.floor((y - sy(mapY)) / s);
         for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
-          const k = (r + dy) * WORLD.cols + q + dx;
-          if (r + dy >= 0 && r + dy < WORLD.rows && q + dx >= 0 && q + dx < WORLD.cols && land[k]) {
+          const k = (r + dy) * cols + q + dx;
+          if (r + dy >= 0 && r + dy < rows && q + dx >= 0 && q + dx < cols && land[k]) {
             if (heat[k] < 0.02) heated.push(k);
             heat[k] = Math.min(1.2, heat[k] + 0.15); heatKind[k] = 2;
           }
         }
       },
-      tap() {},
       frame(c, dt, now) {
         if (!WORLD) { clear(c); return; }
         // Release queued live events evenly across the poll window.
@@ -897,7 +1153,7 @@
           while (rateAcc >= 1) {
             rateAcc--;
             if (queue.length) launch(queue.shift());
-            else if (recent.length) launch(recent[(Math.random() * recent.length) | 0]);
+            else if (recent.length) launch(recent[(Math.random() * recent.length) | 0], true);
             else { rateAcc = 0; break; }
           }
         } else if (mode === "sim") {
@@ -909,27 +1165,37 @@
           }
         }
 
+        // Glide to the goal. z, x and y ease by the same share, which keeps
+        // the point under the cursor still all the way through a zoom.
+        const t = performance.now();
+        if (press.on) { if (t - movedAt > 80) flingX = flingY = 0; }
+        else if (Math.abs(flingX) + Math.abs(flingY) > 8) {
+          pan(flingX * dt, flingY * dt);
+          const k = Math.exp(-dt * 4.5); flingX *= k; flingY *= k;
+        } else flingX = flingY = 0;
+        // Left alone for three minutes, an ambient screen shows the world.
+        if (G.z > 1 && t - touchedAt > 180e3) home();
+        const ke = 1 - Math.exp(-dt * 10);
+        V.z = lerp(V.z, G.z, ke); V.x = lerp(V.x, G.x, ke); V.y = lerp(V.y, G.y, ke);
+        if (Math.abs(V.z - G.z) < 0.001 * G.z && Math.abs(V.x - G.x) + Math.abs(V.y - G.y) < 0.3) snap();
+
+        const L = level(), grid = grids[L];
+        drawBase(L);
         c.drawImage(base, 0, 0);
-        const decay = Math.exp(-dt / 350);
         c.globalCompositeOperation = glow();
-        // Only land dots above the visible threshold need decay.
-        let count = 0;
-        for (const k of heated) {
-          const hv = heat[k];
-          heat[k] = hv * decay;
-          if (heat[k] >= 0.02) heated[count++] = k;
-          const q = k % WORLD.cols, r = (k / WORLD.cols) | 0;
-          dot(c, mapX + (q + 0.5) * cell, mapY + (r + 0.5) * cell, cell * (0.31 + Math.min(0.12, hv * 0.1)),
-            kinds[heatKind[k]].col, Math.min(0.92, hv * 0.85));
+        // Grids that aren't showing catch up once a second.
+        for (const g of grids) { g.owed += dt; if (g === grid || g.owed > 1) cool(g); }
+        const s = mapW * V.z / grid.cols, x0 = sx(mapX), y0 = sy(mapY);
+        for (const k of grid.heated) {
+          const x = x0 + (k % grid.cols + 0.5) * s, y = y0 + ((k / grid.cols | 0) + 0.5) * s;
+          if (x < -s || y < -s || x > vw + s || y > vh + s) continue;
+          const hv = grid.heat[k];
+          dot(c, x, y, s * (0.31 + Math.min(0.12, hv * 0.1)), kinds[grid.kind[k]].col, Math.min(0.92, hv * 0.85));
         }
-        heated.length = count;
-        const fade = Math.exp(-dt / 20);
-        for (const h of hot.values()) {
-          h.glow *= fade;
-          const x = mapX + ((h.lon + 180) / 360) * mapW, y = mapY + ((WORLD.latN - h.lat) / (WORLD.latN - WORLD.latS)) * mapH;
-          const rad = cell * (4 + Math.min(6, Math.sqrt(h.n))) * (1 + 0.08 * Math.sin(now * 2 + h.lat));
-          halo(c, KIND[h.kind].col, x, y, rad, 0.23 + 0.5 * h.glow);
-        }
+        age(hot, dt); age(spots, dt);
+        const split = clamp((V.z - 2) / 2, 0, 1);
+        if (split < 1) drawHot(c, hot, 1 - split, now);
+        if (split > 0) drawHot(c, spots, split, now);
 
         // Draw the exact sub-curve between tail and head. Only the few
         // moving comets need gradients, never the dots or hotspots.
@@ -938,49 +1204,49 @@
           a.t += dt / a.dur;
           if (a.t >= 1.5) { arcs.splice(i, 1); continue; }
           const head = Math.min(1, a.t), tail = Math.max(0, a.t - 0.5);
-          const x0 = bez(a, tail, 0), y0 = bez(a, tail, 1);
-          const x1 = bez(a, head, 0), y1 = bez(a, head, 1);
+          const x0 = sx(bez(a, tail, 0)), y0 = sy(bez(a, tail, 1));
+          const x1 = sx(bez(a, head, 0)), y1 = sy(bez(a, head, 1));
           const mid = (tail + head) / 2;
           const g = c.createLinearGradient(x0, y0, x1, y1);
           g.addColorStop(0, kind.tail); g.addColorStop(0.65, kind.mid); g.addColorStop(1, ink(kind.col));
           c.globalAlpha = Math.min(1, (1.5 - a.t) * 2);
           c.strokeStyle = kind.track; c.lineWidth = U;
-          c.beginPath(); c.moveTo(a.A[0], a.A[1]); c.quadraticCurveTo(a.C[0], a.C[1], a.B[0], a.B[1]); c.stroke();
+          c.beginPath(); c.moveTo(sx(a.A[0]), sy(a.A[1])); c.quadraticCurveTo(sx(a.C[0]), sy(a.C[1]), sx(a.B[0]), sy(a.B[1])); c.stroke();
           c.strokeStyle = g; c.lineWidth = (a.local ? 3 : 1.85) * U;
           c.beginPath(); c.moveTo(x0, y0);
-          c.quadraticCurveTo(2 * bez(a, mid, 0) - (x0 + x1) / 2, 2 * bez(a, mid, 1) - (y0 + y1) / 2, x1, y1);
+          c.quadraticCurveTo(2 * sx(bez(a, mid, 0)) - (x0 + x1) / 2, 2 * sy(bez(a, mid, 1)) - (y0 + y1) / 2, x1, y1);
           c.stroke();
           c.lineWidth *= 4; c.globalAlpha *= 0.1; c.stroke(); c.globalAlpha = 1;
           if (a.t < 1) {
             halo(c, kind.col, x1, y1, 19 * U, 0.95);
             dot(c, x1, y1, (a.local ? 4 : 2.7) * U, PAL.light ? kind.col : PAL.bright, 1);
           } else if (!a.hit) {
-            a.hit = true; rings.push({ x: x1, y: y1, t: 0, col: kind.col, big: a.local });
+            a.hit = true; rings.push({ x: a.B[0], y: a.B[1], t: 0, col: kind.col, big: a.local });
           }
         }
         for (let i = rings.length - 1; i >= 0; i--) {
           const r = rings[i];
           r.t += dt / (r.big ? 1.6 : 1.1);
           if (r.t >= 1) { rings.splice(i, 1); continue; }
-          const radius = (r.big ? 60 : 28) * U, fade = 1 - r.t;
-          halo(c, r.col, r.x, r.y, radius * 1.5, fade * fade);
-          dot(c, r.x, r.y, 4 * U * fade, r.col, fade);
+          const radius = (r.big ? 60 : 28) * U, fade = 1 - r.t, x = sx(r.x), y = sy(r.y);
+          halo(c, r.col, x, y, radius * 1.5, fade * fade);
+          dot(c, x, y, 4 * U * fade, r.col, fade);
           c.strokeStyle = rgba(r.col, fade * 0.85); c.lineWidth = 1.25 * U;
-          c.beginPath(); c.arc(r.x, r.y, radius * (1 - fade * fade) + 1, 0, TAU); c.stroke();
+          c.beginPath(); c.arc(x, y, radius * (1 - fade * fade) + 1, 0, TAU); c.stroke();
         }
         c.globalCompositeOperation = "source-over";
         const fs = Math.max(10 * DPR, U * 14);
         c.font = `bold ${fs}px ${FONT}`; c.textAlign = "center";
+        if (t - labelAt > 400) { labelAt = t; placeLabels(); }
         for (const label of labels) {
-          const { x, y, home, y0 } = label;
-          const w = fs * (home ? 3.3 : 2.2);
+          const { home, w } = label, x = sx(label.bx), y = sy(label.by), y0 = y + label.off;
           c.strokeStyle = rgba(PAL.bright, 0.7); c.lineWidth = U;
           c.beginPath(); c.moveTo(x, y); c.lineTo(x, y0); c.stroke();
           if (home) {
             c.beginPath(); c.arc(x, y, U * (7 + Math.sin(now * 3)), 0, TAU); c.stroke();
           }
           c.fillStyle = rgba(PAL.bg, 0.9); c.fillRect(x - w / 2, y0 - fs * 0.73, w, fs * 1.46);
-          c.fillStyle = rgba(PAL.bright, 1); c.fillText(home ? "HOME" : label.cc, x, y0 + fs * 0.36);
+          c.fillStyle = rgba(PAL.bright, 1); c.fillText(label.text, x, y0 + fs * 0.36);
         }
       },
       hud() {
@@ -991,27 +1257,19 @@
           : `<span class="amb-badge">${mode.toUpperCase()}</span>`;
         const legend = Object.entries(KIND).filter(([k]) => k !== "local" || st?.kinds?.local)
           .map(([k, v]) => `<span class="amb-kind"><i style="background:${rgba(v.col, 1)}"></i>${v.label}${st?.kinds?.[k] ? " " + esc(st.kinds[k]) : ""}</span>`).join("");
-        const top = st ? st.top : Array.from(hot.values()).sort((a, b) => b.n - a.n).slice(0, 6).map((h) => [h.cc, h.n]);
+        const top = topOf(countries());
         const bars = top.map(([cc, n]) => `<div class="amb-row"><span>${esc(cc)}</span><span class="amb-bar"><i style="width:${Math.round(n / top[0][1] * 100)}%"></i></span><span>${esc(n)}</span></div>`).join("");
-        const tick = ticker.map((e) => `<div class="amb-tick"><b style="color:${rgba(KIND[e.kind].col, 1)}">${KIND[e.kind].label}</b> ${esc(e.ip)} <span class="amb-dim">${esc(e.cc)} → ${esc(e.to)}${e.jail ? " · " + esc(e.jail) : ""}</span></div>`).join("");
+        const tick = ticker.map((e) => `<div class="amb-tick"><b style="color:${rgba(KIND[e.kind].col, 1)}">${KIND[e.kind].label}</b> ${esc(e.ip)} <span class="amb-dim">${esc(e.cc)}${e.rg ? " " + esc(e.rg) : ""} → ${esc(e.to)}${e.jail ? " · " + esc(e.jail) : ""}</span></div>`).join("");
 
-        // Give HOME first choice of label position in crowded regions.
-        labels = [];
-        const fs = Math.max(10 * DPR, U * 14);
-        for (const h of [info?.home, ...top.slice(0, 4).map(([cc]) => hot.get(cc))]) {
-          if (!h || !WORLD) continue;
-          const [x, y] = proj(h.lat, h.lon);
-          for (const offset of [-fs * 2.3, fs * 2.3]) {
-            if (labels.some((l) => Math.abs(l.x - x) < fs * 3.5 && Math.abs(l.y0 - y - offset) < fs * 1.8)) continue;
-            labels.push({ cc: h.cc, home: h === info.home, x, y, y0: y + offset }); break;
-          }
-        }
+        const zoomed = G.z > 1.05 ? `<button class="amb-badge amb-reset" data-amb-action="scene-reset" title="Back to the whole world">${G.z.toFixed(1)}× · WORLD</button>` : "";
         return `${heading("THREAT MAP", badge)}
           <div class="amb-count"><div class="amb-cap">${live ? "REPORTS / 1H" : mode === "sim" ? "SIMULATED" : "REPORTS"}</div><b>${st ? esc(st.hour) : released}</b></div>
           <div class="amb-legend">${legend}</div>
+          ${zoomed}
           ${bars ? `<div class="amb-top"><div class="amb-cap">TOP ORIGINS${live ? " / 1H" : ""}</div>${bars}</div>` : ""}
           <div class="amb-ticker"><div class="amb-cap">${live ? "RECENT REPORTS" : mode === "sim" ? "SIMULATION" : ""}</div>${tick}</div>
-          <div class="amb-foot">${live ? esc(info.attribution || "") + " · Recent origins replayed · Cloud targets illustrative" : mode === "sim" ? "Illustrative traffic · No outbound requests" : "Waiting for feed…"}</div>`;
+          <div class="amb-foot">${live ? esc(info.attribution || "") + " · Recent origins replayed · Cloud targets illustrative" : mode === "sim" ? "Illustrative traffic · No outbound requests" : "Waiting for feed…"}</div>
+          <div class="amb-hint">Pinch or scroll to zoom · drag to move · double-tap to zoom in or back out</div>`;
       },
     };
   })();
@@ -2067,6 +2325,7 @@
   let auto = (() => { try { return localStorage.getItem("kiosk.ambient.auto") === "1"; } catch (e) { return false; } })();
   // SCENE INFO off = art only: no title, stats, legends or hint. Cards you
   // tap open, press/zoom labels and the hold-for-scenes dock still work.
+  const showInfo = () => info;
   let info = (() => { try { return localStorage.getItem("kiosk.ambient.info") !== "0"; } catch (e) { return true; } })();
   const applyInfo = () => root.classList.toggle("amb-clean", !info);
   let scene = SCENES[sceneId];

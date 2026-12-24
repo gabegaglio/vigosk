@@ -45,6 +45,7 @@ STATIC_FILES: dict[str, tuple[Path, str]] = {
     "/static/ambient.css": (STATIC_DIR / "ambient.css", "text/css; charset=utf-8"),
     "/static/ambient.js":  (STATIC_DIR / "ambient.js",  "application/javascript; charset=utf-8"),
     "/static/ambient-map.js": (STATIC_DIR / "ambient-map.js", "application/javascript; charset=utf-8"),
+    "/static/ambient-map-detail.js": (STATIC_DIR / "ambient-map-detail.js", "application/javascript; charset=utf-8"),
 }
 
 # ── Browser-facing hardening ─────────────────────────────────────────
