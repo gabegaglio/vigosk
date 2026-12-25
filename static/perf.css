@@ -1,0 +1,84 @@
+/* ══════════════════════════════════════════════════════════════════
+   PERFORMANCE view — numbers, bars and one history line per machine.
+   One fixed look: it ignores the theme on purpose. No transitions,
+   animations, blur, shadows or scanlines, so between two updates the
+   browser has nothing at all to draw.
+   ══════════════════════════════════════════════════════════════════ */
+[data-layout="perf"] .panels,
+[data-layout="perf"] .header { display: none; }
+[data-layout="perf"] .layout-perf { display: flex; }
+[data-layout="perf"] body::after { display: none; }
+
+.layout-perf {
+  --p-bg: #000; --p-fg: #c6c6c6; --p-hi: #fff; --p-dim: #808080; --p-line: #2e2e2e;
+  --p-ok: #5fd75f; --p-warn: #ffaf00; --p-bad: #ff5f5f; --p-key: #5fafff; --p-mem: #d787ff;
+  position: fixed; inset: 0; z-index: 10; flex-direction: column;
+  background: var(--p-bg); color: var(--p-fg);
+  font: 13px/1.35 ui-monospace, "JetBrains Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
+  font-variant-numeric: tabular-nums;
+}
+.layout-perf * { box-sizing: border-box; }
+.pf-top {
+  flex: none; display: flex; align-items: center; gap: 1.5em; padding: 0 0.8em; min-height: 30px;
+  border-bottom: 1px solid var(--p-line); white-space: nowrap; overflow: hidden; color: var(--p-dim);
+}
+.pf-top b { color: var(--p-fg); font-weight: 400; }
+.pf-alert { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--p-ok); }
+.pf-top button {
+  align-self: stretch; padding: 0 0.9em; margin-left: -0.8em; border: 0; border-left: 1px solid var(--p-line);
+  background: none; color: var(--p-key); font: inherit; cursor: pointer;
+}
+.pf-grid { flex: 1; min-height: 0; display: grid; gap: 1px; background: var(--p-line); }
+.pf-grid.scroll { overflow-y: auto; align-content: start; grid-auto-rows: max-content; }
+
+.pf-node {
+  background: var(--p-bg); padding: 0.35em 0.8em; min-width: 0; min-height: 0; overflow: hidden;
+  display: grid; grid-template: auto minmax(0, 1fr) / minmax(0, 1fr) minmax(0, 1fr); column-gap: 1.6em;
+  contain: strict;
+}
+.scroll .pf-node { contain: none; overflow: visible; grid-template: none / minmax(0, 1fr); }
+.pf-node.down > :not(.pf-head) { opacity: 0.4; }
+.pf-head { grid-column: 1 / -1; display: flex; gap: 1em; white-space: nowrap; overflow: hidden; color: var(--p-dim); }
+.pf-head b { color: var(--p-hi); }
+.pf-head span:last-child { overflow: hidden; text-overflow: ellipsis; }
+.pf-col { min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.pf-row { flex: none; display: flex; gap: 0.7em; white-space: pre; overflow: hidden; }
+.layout-perf [hidden] { display: none; }
+.pf-k { flex: none; width: 4ch; color: var(--p-key); }
+.pf-v { flex: none; width: 5ch; text-align: right; }
+.pf-x { flex: none; width: 9ch; color: var(--p-dim); overflow: hidden; text-overflow: ellipsis; }
+.pf-bar { flex: 1; min-width: 3ch; height: 0.62em; align-self: center; background: #222; overflow: hidden; }
+.pf-bar i { display: block; height: 100%; background: currentColor; transform-origin: 0 50%; transform: scaleX(0); }
+.pf-graph { flex: 1 1 3em; min-height: 1.5em; max-height: 14em; margin: 0.25em 0; border: 1px solid var(--p-line); position: relative; }
+.scroll .pf-col { overflow: visible; }
+.scroll .pf-graph { flex: none; height: 4em; }
+.pf-graph svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.pf-graph polyline { fill: none; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.pf-cores { flex: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(8ch, 1fr)); column-gap: 0.8em; }
+.pf-cores .pf-row { gap: 0.4em; }
+.pf-cores .pf-v { width: 3ch; }
+.pf-lbl { flex: none; width: 15ch; overflow: hidden; text-overflow: ellipsis; }
+.pf-num { flex: none; width: 7ch; text-align: right; }
+.pf-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+
+/* Many machines: one line each. */
+.pf-grid.list { display: block; overflow: auto; background: var(--p-bg); }
+.pf-list { width: 100%; border-collapse: collapse; white-space: nowrap; }
+.pf-list th { position: sticky; top: 0; background: var(--p-bg); color: var(--p-key); font-weight: 400; }
+.pf-list th, .pf-list td { text-align: right; padding: 0.2em 0.7em; border-bottom: 1px solid var(--p-line); }
+.pf-list :is(th, td):is(:first-child, :last-child) { text-align: left; }
+.pf-list td:first-child { color: var(--p-hi); }
+
+.p-ok { color: var(--p-ok); } .p-warn { color: var(--p-warn); } .p-bad { color: var(--p-bad); }
+.p-dim { color: var(--p-dim); }
+
+.preview-perf { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding: 5px; background: #000; }
+.preview-perf div { display: flex; flex-direction: column; justify-content: space-evenly; }
+.preview-perf i { display: block; height: 2px; background: #5fd75f; }
+.preview-perf i:nth-child(3n) { background: #ffaf00; }
+
+/* Phones: keep the alert and the way out, drop the totals. */
+@media (max-width: 620px) {
+  .pf-top > span:not(.pf-alert) { display: none; }
+  .pf-top { gap: 1em; }
+}

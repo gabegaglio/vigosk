@@ -11,6 +11,7 @@ Humans can follow this playbook too.
 | Server | `metrics.py` | Python + psutil, background samplers, HTTP on `127.0.0.1:8765` by default, serves `index.html` and allowlisted static files |
 | Dashboard | `static/app.js`, `static/layouts.js`, `static/fleet.js` | default layout + refresh, layout picker + keys + widgets, fleet views |
 | Ambient | `static/ambient.js`, `static/ambient.css`, `static/ambient-map.js`, `static/ambient-map-detail.js` | canvas scenes and map data (key `0`) |
+| Performance | `static/perf.js`, `static/perf.css` | lean fleet view (key `P`), reads only `/api/fleet`, ignores themes |
 | Themes | `static/style.css`, `static/themes.css` | base variables and overrides |
 | Threat feed | `threats.py`, `assets/country-centroids.json` | opt-in, with local fail2ban bans if readable |
 | Multi-node | `fleet.py`, `agent/vigosk_agent.py` | hub and agent — see `docs/MULTINODE.md` |
@@ -117,7 +118,8 @@ Use the kiosk's browser profile and exact origin. Save the previous values
 before changing `localStorage`. Set keys there and reload, or use the UI.
 
 - `kiosk.layout` (keys `1`–`9`, `0` in order) —
-  `default gauges heatmap flowstrip minimal hub hubcards fleet hubfleet ambient`.
+  `default gauges heatmap flowstrip minimal hub hubcards fleet hubfleet ambient`,
+  plus `perf` (key `P`; `kiosk.perfReturn` is the layout it goes back to).
 - `kiosk.theme` — see `THEMES` in `static/app.js` (e-ink is `eink`).
   `kiosk.tempUnit` (`C`/`F`) controls hardware temperatures separately.
 - `kiosk.ambient.scene` — `neural threats flow signal tesseract sonar cipher`.
@@ -175,6 +177,10 @@ python3 -m py_compile metrics.py threats.py fleet.py agent/vigosk_agent.py
 
 Reload for static edits (no build). Restart the affected process for Python
 changes. Check the result in a browser.
+
+Samplers in `metrics.py` sleep until `/api/stats`, `/api/procs` or
+`/api/services` is read (`_DEMAND`). Start any new sampler loop with
+`_DEMAND.wait()`, and never call those endpoints from the performance view.
 
 ## 4. Privacy
 

@@ -44,6 +44,8 @@ STATIC_FILES: dict[str, tuple[Path, str]] = {
     "/static/fleet.js":    (STATIC_DIR / "fleet.js",    "application/javascript; charset=utf-8"),
     "/static/ambient.css": (STATIC_DIR / "ambient.css", "text/css; charset=utf-8"),
     "/static/ambient.js":  (STATIC_DIR / "ambient.js",  "application/javascript; charset=utf-8"),
+    "/static/perf.css": (STATIC_DIR / "perf.css", "text/css; charset=utf-8"),
+    "/static/perf.js":  (STATIC_DIR / "perf.js",  "application/javascript; charset=utf-8"),
     "/static/ambient-map.js": (STATIC_DIR / "ambient-map.js", "application/javascript; charset=utf-8"),
     "/static/ambient-map-detail.js": (STATIC_DIR / "ambient-map-detail.js", "application/javascript; charset=utf-8"),
 }
@@ -82,6 +84,43 @@ def _host_allowed(value: str) -> bool:
         return True
     except ValueError:
         return False
+
+# ── Sample on demand ─────────────────────────────────────────────────
+class _Demand:
+    """Lets sampler threads sleep while nobody is reading their numbers.
+
+    /api/stats, /api/procs and /api/services call touch(); the samplers
+    behind them park in wait() once DEMAND_IDLE_S pass without one. The
+    PERFORMANCE view only reads /api/fleet, which has its own light
+    collector, so with nothing else open this process is nearly idle.
+    """
+
+    def __init__(self):
+        self._cond = threading.Condition()
+        self._last = float("-inf")
+
+    def touch(self) -> None:
+        with self._cond:
+            idle = not self.active()
+            self._last = time.monotonic()
+            if idle:
+                self._cond.notify_all()
+
+    def active(self) -> bool:
+        return time.monotonic() - self._last < DEMAND_IDLE_S
+
+    def wait(self) -> bool:
+        """Block until someone is reading. True if it had to wait."""
+        with self._cond:
+            if self.active():
+                return False
+            while not self.active():
+                self._cond.wait()
+            return True
+
+
+DEMAND_IDLE_S = 15.0      # hidden tabs poll at most once a minute, so they park too
+_DEMAND = _Demand()
 
 # ── Sampler cadence ──────────────────────────────────────────────────
 FAST_PERIOD = 0.10        # 10 Hz fast metrics
@@ -480,6 +519,7 @@ def _ping_loop() -> None:
     config means auto-detect the default gateway — the original behavior.
     """
     while True:
+        _DEMAND.wait()
         try:
             cfg_ping = _get_config().get("ping", {})
             gw_cfg = (cfg_ping.get("gw") or "").strip()
@@ -510,6 +550,7 @@ def _container_loop() -> None:
     """
     offset = 0
     while True:
+        _DEMAND.wait()
         interval = CONTAINER_DEFAULT_INTERVAL
         try:
             cont = _get_config().get("containers", {})
@@ -619,6 +660,7 @@ def _gpu_loop() -> None:
     model = _gpu_model() or "GPU"
     decoder = json.JSONDecoder()
     while True:
+        _DEMAND.wait()
         proc = None
         try:
             proc = subprocess.Popen(
@@ -628,6 +670,8 @@ def _gpu_loop() -> None:
             )
             buf = ""
             for line in proc.stdout:
+                if not _DEMAND.active():
+                    break                        # stop the probe while unwatched
                 buf += line
                 # intel_gpu_top wraps frames in [ {...}, {...}, ... ] — strip
                 # array and separator chrome before each parse attempt.
@@ -643,7 +687,9 @@ def _gpu_loop() -> None:
             print(f"[gpu_loop] {e}", flush=True)
         finally:
             if proc is not None:
-                try: proc.terminate()
+                try:
+                    proc.terminate()
+                    proc.wait(timeout=3)
                 except Exception: pass
         time.sleep(2)  # back off before respawn
 
@@ -940,6 +986,13 @@ def _weather_loop() -> None:
     on from the UI takes effect within ~30 s without a restart.
     """
     while True:
+        if _DEMAND.wait():
+            with _LOCK:
+                age = time.time() - (_WEATHER_STATE.get("ts") or 0)
+                fresh = _WEATHER_STATE.get("ok") and age < WEATHER_REFRESH
+            if fresh:                            # just woken, still current
+                time.sleep(WEATHER_IDLE)
+                continue
         wait = WEATHER_IDLE
         try:
             wx = _get_config().get("weather", {})
@@ -1113,6 +1166,7 @@ def _pve_name_from_cluster(node: str, kind: str, gid: int) -> str:
 
 def _services_loop() -> None:
     while True:
+        _DEMAND.wait()
         try:
             nodes = []
             local = _agent_mod.pve_guests() if _agent_mod is not None else None
@@ -1154,6 +1208,7 @@ def _services_loop() -> None:
 
 
 def _procs_payload(all_rows: bool = False) -> dict:
+    _DEMAND.touch()
     with _LOCK:
         groups = list(_LATEST_PROC_GROUPS)
         rows = list(_LATEST_PROC_ROWS) if all_rows else None
@@ -1169,6 +1224,7 @@ def _procs_payload(all_rows: bool = False) -> dict:
 
 
 def _services_payload() -> dict:
+    _DEMAND.touch()
     with _SVC_LOCK:
         return {"ts": _SVC_STATE["ts"], "nodes": json.loads(json.dumps(_SVC_STATE["nodes"]))}
 
@@ -1276,6 +1332,17 @@ def _proc_loop() -> None:
     global _LATEST_PROCS
     while True:
         try:
+            if _DEMAND.wait():
+                # CPU% is a delta: take a fresh baseline so the first
+                # reading isn't an average over the time spent asleep.
+                _PROC_CACHE.clear()
+                for p in psutil.process_iter():
+                    try:
+                        p.cpu_percent(interval=None)
+                        _PROC_CACHE[p.pid] = p
+                    except (psutil.NoSuchProcess, psutil.AccessDenied):
+                        pass
+                time.sleep(0.5)
             top = _compute_top_procs()
             with _LOCK:
                 _LATEST_PROCS = top
@@ -1316,9 +1383,24 @@ def _fast_loop() -> None:
     _DISK_LIST = _enumerate_disks()
 
     while True:
+        if _DEMAND.wait():
+            # Rates are deltas: restart every baseline after a sleep, and
+            # refresh disks and sensors on the very first sample.
+            psutil.cpu_percent(interval=None, percpu=True)
+            cpu_avg_win.clear()
+            for w in cpu_per_win:
+                w.clear()
+            try:
+                last_io = psutil.net_io_counters(pernic=False)
+                last_io_per = psutil.net_io_counters(pernic=True)
+                last_dio = psutil.disk_io_counters(perdisk=False)
+            except Exception as e:
+                print(f"[fast_loop] {e}", flush=True)
+            last_t = time.monotonic()
+            tick = 0
+            time.sleep(FAST_PERIOD)
+        now = time.monotonic()
         try:
-            now = time.monotonic()
-
             cpu_per_raw = psutil.cpu_percent(interval=None, percpu=True)
             cpu_avg_raw = sum(cpu_per_raw) / len(cpu_per_raw) if cpu_per_raw else 0.0
             cpu_avg_win.append(cpu_avg_raw)
@@ -1477,8 +1559,16 @@ def _fast_loop() -> None:
 
 
 def snapshot() -> dict:
+    _DEMAND.touch()
+    # If the samplers were asleep, wait briefly for a current sample
+    # rather than answer with one from before the nap.
+    for _ in range(40):
+        with _LOCK:
+            fast = _LATEST_FAST
+        if fast is not None and time.time() - fast["ts"] < 3.0:
+            break
+        time.sleep(0.05)
     with _LOCK:
-        fast = _LATEST_FAST
         procs = _LATEST_PROCS
         ping = {
             slot: {

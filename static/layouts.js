@@ -11,7 +11,7 @@
 // same numbers the user sees on the default panel.
 // ══════════════════════════════════════════════════════════════════
 
-const LAYOUTS = ["default", "gauges", "heatmap", "flowstrip", "minimal", "hub", "hubcards", "fleet", "hubfleet", "ambient"];
+const LAYOUTS = ["default", "gauges", "heatmap", "flowstrip", "minimal", "hub", "hubcards", "fleet", "hubfleet", "ambient", "perf"];
 const LAYOUT_LABELS = {
   default:    "DEFAULT",
   gauges:     "GAUGES",
@@ -23,6 +23,7 @@ const LAYOUT_LABELS = {
   fleet:      "FLEET",
   hubfleet:   "HUB · FLEET",
   ambient:    "AMBIENT",
+  perf:       "PERFORMANCE",
 };
 const LAYOUT_CHIP = {
   default:    "DFLT",
@@ -35,6 +36,7 @@ const LAYOUT_CHIP = {
   fleet:      "FLT",
   hubfleet:   "HFLT",
   ambient:    "AMB",
+  perf:       "PERF",
 };
 
 let currentLayout = (() => {
@@ -62,8 +64,9 @@ function applyLayout(name, opts) {
   if (typeof window.__kioskApplyWidgets === "function") {
     window.__kioskApplyWidgets(name);
   }
-  // Hidden layouts don't tick, so paint the hub clock right away.
-  if (_HUB_LAYOUTS.includes(name) && typeof _hubTickClock === "function") _hubTickClock();
+  // The hub clock only runs while a hub layout is showing.
+  _hubEnsureClock();
+  if (window.__kioskArmRefresh) window.__kioskArmRefresh();
 }
 
 // Only the visible layout does work: renderers below bail unless their
@@ -256,6 +259,17 @@ function buildLayoutSwatch(name) {
     const strip = document.createElement("div");
     strip.className = "strip";
     preview.append(top, strip);
+  } else if (name === "perf") {
+    // Two machines, nothing but bars.
+    for (let i = 0; i < 2; i++) {
+      const col = document.createElement("div");
+      for (const w of [70, 35, 85, 50, 20, 60]) {
+        const b = document.createElement("i");
+        b.style.width = (i ? 100 - w : w) + "%";
+        col.appendChild(b);
+      }
+      preview.appendChild(col);
+    }
   } else if (name === "ambient") {
     // A little node graph — the NEURAL scene in miniature.
     const pts = [[18, 30], [34, 18], [52, 24], [70, 16], [82, 34], [64, 44], [44, 50], [26, 54], [58, 66], [38, 74]];
@@ -1696,7 +1710,8 @@ function _hubTickClock() {
 }
 
 function _hubEnsureClock() {
-  if (_hubClockTimer) return;
+  if (!_HUB_LAYOUTS.includes(currentLayout)) { clearInterval(_hubClockTimer); _hubClockTimer = null; return; }
+  if (_hubClockTimer) { _hubTickClock(); return; }
   _hubTickClock();
   _hubClockTimer = setInterval(_hubTickClock, 1000);
 }
@@ -3277,6 +3292,7 @@ window.addEventListener("keydown", (e) => {
     case "8": e.preventDefault(); applyLayout("fleet");     break;
     case "9": e.preventDefault(); applyLayout("hubfleet");  break;
     case "0": e.preventDefault(); applyLayout("ambient");   break;
+    case "p": e.preventDefault(); if (window.__kioskPerf) window.__kioskPerf.toggle(); break;
     case "v":
       if (currentLayout === "fleet" && typeof window.__kioskFleetCycleView === "function") {
         e.preventDefault(); window.__kioskFleetCycleView();

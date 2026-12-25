@@ -143,6 +143,7 @@ The dashboard shares these settings across screens. For scripted changes, [read 
 | `0`       | ambient scenes                                                  |
 | `← →`     | AMBIENT: previous / next scene                                  |
 | `R`       | AMBIENT: toggle auto-rotation (default interval 5 min)           |
+| `P`       | performance mode on / off                                       |
 | `V`       | FLEET layout: cycle auto / columns / list view                  |
 | `↑ ↓ ← →` | navigate menu actions                                           |
 | `Enter`   | activate focused action                                         |
@@ -173,7 +174,13 @@ The step-by-step guide covers firewalls (Proxmox, ufw, firewalld), Tailscale, da
 
 ## Layouts
 
-Ten built-in layouts, switch with `1`–`9`, `0` or the picker (`L`).
+Ten built-in layouts, switch with `1`–`9`, `0` or the picker (`L`), plus **performance mode** (`P`).
+
+**performance** — for people who want the numbers and nothing else. Every machine in the fleet with CPU and per-core load, clock, temperature, I/O wait, memory, swap, disks, network, disk I/O, guests, top processes and six minutes of history. It drops to one line per machine when there are too many for full blocks. It has one fixed look and ignores themes and widgets. `P` again (or EXIT) returns to the previous layout.
+
+![performance mode](docs/screenshots/performance.png)
+
+It is also the cheapest view to run: one request every two seconds and no animation. While it is the only view open, the server puts its 10 Hz sampler, pings, GPU probe, process scan and weather fetches to sleep. They resume when another layout asks for them. GPU load, ping times and the watch list are therefore not shown here.
 
 **default** — six-row strip: CPU, MEM, GPU, DISK, NET, PING.
 

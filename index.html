@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="static/layouts.css">
 <link rel="stylesheet" href="static/fleet.css">
 <link rel="stylesheet" href="static/ambient.css">
+<link rel="stylesheet" href="static/perf.css">
 </head>
 <body>
 
@@ -43,6 +44,7 @@
     <span class="vigosk-help-key">A · D</span><span class="vigosk-help-desc">previous / next theme</span>
     <span class="vigosk-help-key">1 – 9</span><span class="vigosk-help-desc">default · gauges · heatmap · flowstrip · minimal · hub · hub·cards · fleet · hub·fleet</span>
     <span class="vigosk-help-key">0</span><span class="vigosk-help-desc">ambient scenes (← → change scene · R auto-rotate)</span>
+    <span class="vigosk-help-key">P</span><span class="vigosk-help-desc">performance mode on / off</span>
     <span class="vigosk-help-key">V</span><span class="vigosk-help-desc">fleet layout: auto / columns / list view</span>
     <span class="vigosk-help-key">↑ ↓ ← →</span><span class="vigosk-help-desc">navigate menu actions</span>
     <span class="vigosk-help-key">Enter</span><span class="vigosk-help-desc">activate focused action</span>
@@ -79,6 +81,10 @@
         <button class="settings-btn" id="settings-layout-btn">
           <span class="settings-btn-label">LAYOUT</span>
           <span class="settings-btn-value" id="settings-layout-value">—</span>
+        </button>
+        <button class="settings-btn" id="settings-perf-btn">
+          <span class="settings-btn-label">PERFORMANCE MODE</span>
+          <span class="settings-btn-value" id="settings-perf-value">OFF</span>
         </button>
         <button class="settings-btn" id="settings-widgets-btn">
           <span class="settings-btn-label">WIDGETS</span>
@@ -1023,9 +1029,13 @@
   <div class="amb-dock" id="ambient-dock"></div>
 </div>
 
+<!-- ── Performance view (P) — built by static/perf.js. ────────────── -->
+<div class="layout layout-perf" id="layout-perf"></div>
+
 <script src="static/app.js"></script>
 <script src="static/layouts.js"></script>
 <script src="static/fleet.js"></script>
+<script src="static/perf.js"></script>
 <script src="static/ambient-map.js"></script>
 <script src="static/ambient.js"></script>
 </body>

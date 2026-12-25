@@ -872,6 +872,7 @@ async function refresh() {
   // stats; skip the in-between ticks instead of fetching at 10 Hz.
   const nowMs = performance.now();
   const curLay = typeof window.__kioskLayout === "function" ? window.__kioskLayout() : "default";
+  if (curLay === "perf") return;      // never wakes the server's fast samplers
   if (SLOW_LAYOUTS.includes(curLay) && nowMs - _lastStatsAt < 1000) return;
   _lastStatsAt = nowMs;
   let s;
@@ -975,10 +976,13 @@ window.addEventListener("resize", () => { /* layout reflows; next refresh recomp
 let _refreshTimer = null;
 function armRefresh() {
   if (_refreshTimer != null) clearInterval(_refreshTimer);
-  _refreshTimer = setInterval(refresh, TICK_MS);
+  // PERFORMANCE has its own slow poll (perf.js); no fast timer at all.
+  const perf = typeof window.__kioskLayout === "function" && window.__kioskLayout() === "perf";
+  _refreshTimer = perf ? null : setInterval(refresh, TICK_MS);
   const el = document.getElementById("tick-val");
   if (el) el.textContent = TICK_MS + "ms";
 }
+window.__kioskArmRefresh = armRefresh;     // applyLayout() re-arms on every switch
 function adjustTick(deltaMs) {
   let next = TICK_MS + deltaMs;
   // Snap to TICK_STEP_MS grid so a stale 50ms value can't strand us at 150/250/...
@@ -1100,6 +1104,8 @@ function openSettingsModal() {
   if (valLayout && typeof window.__kioskCurrentLayoutLabel === "function") {
     valLayout.textContent = window.__kioskCurrentLayoutLabel() || "—";
   }
+  const valPerf = document.getElementById("settings-perf-value");
+  if (valPerf && window.__kioskPerf) valPerf.textContent = window.__kioskPerf.label();
   const valWeather = document.getElementById("settings-weather-value");
   if (valWeather) {
     const w = _kioskConfig.weather || {};
@@ -1171,6 +1177,11 @@ _wireInlineSettingsBtn("settings-theme-btn", () => cycleTheme(+1));
 // TEMP UNIT row toggles °C ↔ °F inline — applied everywhere on the
 // next tick since every temperature renders through fmtTemp().
 _wireInlineSettingsBtn("settings-temp-btn", () => cycleTempUnit());
+// PERFORMANCE MODE row switches to the lean fleet view and back.
+_wireInlineSettingsBtn("settings-perf-btn", () => {
+  if (window.__kioskPerf) window.__kioskPerf.toggle();
+  closeSettingsModal();
+});
 // SCENE INFO row shows / hides the AMBIENT title + stats overlay.
 _wireInlineSettingsBtn("settings-ambinfo-btn", () => {
   const el = document.getElementById("settings-ambinfo-value");
@@ -1589,8 +1600,8 @@ _wireBackBtn("weather-modal",    closeWeatherModal);
 setTempUnit(currentTempUnit);
 
 loadKioskConfig();
-armRefresh();
-refresh();
+// Wait for layouts.js to know which layout is on before the first fetch.
+document.addEventListener("DOMContentLoaded", () => { armRefresh(); refresh(); });
 
 // ── Theme switching: swipe horizontally OR tap the header chip ─────
 const THEMES = ["cyberpunk", "wireframe", "eink", "amber", "matrix", "solarized", "pink", "purple", "midnight", "minimal"];
@@ -1665,6 +1676,7 @@ function showThemeToast(text) {
 }
 
 function cycleTheme(dir) {
+  if (window.__kioskLayout() === "perf") return;     // one fixed look, no themes
   const i = THEMES.indexOf(currentTheme);
   const j = (i + dir + THEMES.length) % THEMES.length;
   applyTheme(THEMES[j]);
