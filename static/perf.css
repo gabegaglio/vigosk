@@ -11,7 +11,7 @@
 
 .layout-perf {
   --p-bg: #000; --p-fg: #c6c6c6; --p-hi: #fff; --p-dim: #808080; --p-line: #2e2e2e;
-  --p-ok: #5fd75f; --p-warn: #ffaf00; --p-bad: #ff5f5f; --p-key: #5fafff; --p-mem: #d787ff;
+  --p-ok: #5fd75f; --p-warn: #ffaf00; --p-bad: #ff5f5f; --p-key: #5fafff; --p-cpu: #5fafff; --p-mem: #d787ff;
   position: fixed; inset: 0; z-index: 10; flex-direction: column;
   background: var(--p-bg); color: var(--p-fg);
   font: 13px/1.35 ui-monospace, "JetBrains Mono", Menlo, Consolas, "DejaVu Sans Mono", monospace;
@@ -44,22 +44,51 @@
 .pf-col { min-width: 0; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
 .pf-row { flex: none; display: flex; gap: 0.7em; white-space: pre; overflow: hidden; }
 .layout-perf [hidden] { display: none; }
-.pf-k { flex: none; width: 4ch; color: var(--p-key); }
+.pf-k { flex: none; width: 4ch; color: var(--p-dim); }
+/* Series colours: same on the row, its bar, the legend and the line.
+   Bars still turn amber / red when high. */
+.pf-cpu > .pf-k, .pf-cpu .p-ok, .pf-legend .pf-cpu { color: var(--p-cpu); }
+.pf-mem > .pf-k, .pf-mem .p-ok, .pf-legend .pf-mem { color: var(--p-mem); }
 .pf-v { flex: none; width: 5ch; text-align: right; }
 .pf-x { flex: none; width: 9ch; color: var(--p-dim); overflow: hidden; text-overflow: ellipsis; }
 .pf-bar { flex: 1; min-width: 3ch; height: 0.62em; align-self: center; background: #222; overflow: hidden; }
 .pf-bar i { display: block; height: 100%; background: currentColor; transform-origin: 0 50%; transform: scaleX(0); }
-.pf-graph { flex: 1 1 3em; min-height: 1.5em; max-height: 14em; margin: 0.25em 0; border: 1px solid var(--p-line); position: relative; }
+.pf-legend { margin-top: 0.25em; gap: 1.2em; }
+.pf-legend i { display: inline-block; width: 1.2em; height: 3px; margin-right: 0.5em; vertical-align: middle; background: currentColor; }
+.pf-legend b { font-weight: 400; }
+.pf-legend > :last-child { margin-left: auto; }
+.pf-graph { flex: 1 1 3em; min-height: 1.5em; margin: 0.15em 0 0.25em; display: flex; gap: 0.5em; }
+.pf-axis { flex: none; width: 4ch; display: flex; flex-direction: column; justify-content: space-between; text-align: right; line-height: 1; color: var(--p-dim); }
+.pf-plot {
+  flex: 1; min-width: 0; position: relative; border: 1px solid var(--p-line);
+  background: linear-gradient(var(--p-line), var(--p-line)) 0 50% / 100% 1px no-repeat;
+}
 .scroll .pf-col { overflow: visible; }
 .scroll .pf-graph { flex: none; height: 4em; }
 .pf-graph svg { position: absolute; inset: 0; width: 100%; height: 100%; }
-.pf-graph polyline { fill: none; stroke-width: 1; vector-effect: non-scaling-stroke; }
+.pf-graph polyline { fill: none; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
 .pf-cores { flex: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(8ch, 1fr)); column-gap: 0.8em; }
 .pf-cores .pf-row { gap: 0.4em; }
-.pf-cores .pf-v { width: 3ch; }
+.pf-cores .pf-v { width: 4ch; }
 .pf-lbl { flex: none; width: 15ch; overflow: hidden; text-overflow: ellipsis; }
-.pf-num { flex: none; width: 7ch; text-align: right; }
+.pf-num { flex: none; width: 6ch; text-align: right; }
+.pf-pid { width: 7ch; }
 .pf-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pf-procs { flex: 1; }
+.scroll .pf-procs { flex: none; }
+
+/* Three or more columns: same block, fewer extras (perf.js picks). */
+.slim .pf-node { column-gap: 1.1em; padding: 0.35em 0.6em; }
+.slim .pf-row { gap: 0.5em; }
+.slim .pf-pid, .slim .pf-disks .pf-bar, .slim .pf-cores .pf-bar { display: none; }
+.slim .pf-cores { grid-template-columns: repeat(4, 1fr); }
+.slim .pf-cores .pf-v { flex: 1; }
+.slim .pf-v { width: 4ch; }
+.slim .pf-lbl { flex: 1; width: auto; }
+.slim .pf-num { width: 5ch; }
+.slim .pf-legend { gap: 0.8em; }
+.slim .pf-legend i { width: 0.8em; }
+.tight .pf-x, .tight .pf-legend > :last-child { display: none; }
 
 /* Many machines: one line each. */
 .pf-grid.list { display: block; overflow: auto; background: var(--p-bg); }

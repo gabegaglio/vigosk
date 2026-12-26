@@ -39,8 +39,8 @@ curl -fsSL https://raw.githubusercontent.com/gabegaglio/vigosk/main/install.sh |
 
 Installs to `~/.local/share/vigosk` and drops a launcher at `~/.local/bin/vigosk`. Run with `sudo` to install system-wide under `/usr/local`. **System-wide is required if this machine will be a multi-node hub.**
 
-> **Multi-node needs vigosk 0.2.0+.** To install the main branch system-wide, run
-> `curl -fsSL https://raw.githubusercontent.com/gabegaglio/vigosk/main/install.sh | sudo VIGOSK_VERSION=main sh`
+> **Multi-node needs vigosk 0.2.0+.** To install the latest release system-wide, run
+> `curl -fsSL https://raw.githubusercontent.com/gabegaglio/vigosk/main/install.sh | sudo sh`
 
 Then:
 
@@ -63,6 +63,7 @@ API handles ping targets, the watch list, weather and the threat feed.
 Theme, layout and ambient rotation live in the kiosk browser. If the
 assistant can't access that screen, it can give you the URL and keys to use.
 Fleet pairing has its own [setup guide](docs/MULTINODE.md).
+Updating hub and nodes: [docs/UPDATING.md](docs/UPDATING.md), written for an assistant to follow.
 
 #### Example requests
 

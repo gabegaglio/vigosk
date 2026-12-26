@@ -148,6 +148,10 @@ for `net.ping` and `containers.list`. Check the actual screen after reload
 or preview at its resolution. Report changes and how to undo them (POST
 `before.json` and restore the browser keys).
 
+### 2.6 Update an existing install or fleet
+
+Follow `docs/UPDATING.md`: plan first, hub before nodes, one node at a time.
+
 ## 3. Changing the code
 
 - Only render the active layout. Stop scene polling when hidden.

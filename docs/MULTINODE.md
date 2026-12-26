@@ -76,11 +76,11 @@ If vigosk already runs on your hub as a service, skip to step 2. It must be
 **v0.2.0 or newer** (`vigosk --version`).
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/gabegaglio/vigosk/main/install.sh | sudo VIGOSK_VERSION=main sh
+curl -fsSL https://raw.githubusercontent.com/gabegaglio/vigosk/main/install.sh | sudo sh
 ```
 
-> `VIGOSK_VERSION=main` installs the newest code. Once a 0.2.0 release is
-> published you can drop it; the installer then picks the latest release.
+> This installs the latest release. Use `sudo VIGOSK_VERSION=main sh` for the
+> newest unreleased code.
 
 Use `sudo`: the hub service needs vigosk installed system-wide (under
 `/usr/local/share/vigosk`) so its sandboxed user can read it. Then start the
@@ -297,7 +297,7 @@ Run these on **an agent machine**:
 | logs | `journalctl -u vigosk-agent -f` |
 | which hub is it paired with? | `sudo vigosk-agent status` |
 | see **exactly** what it sends | `vigosk-agent sample` |
-| update the agent | re-run the installer **without** a code: `curl -fsSL …/agent/install.sh \| sh` (add `-s -- --privileged` if you used it). It keeps the pairing and restarts |
+| update the agent | re-run the installer **without** a code: `curl -fsSL …/agent/install.sh \| sh` (add `-s -- --privileged` if you used it). It keeps the pairing and restarts. Whole fleet, or with an AI assistant: [UPDATING.md](UPDATING.md) |
 | uninstall | `curl -fsSL …/agent/install.sh \| sh -s -- --uninstall`, then `sudo vigosk node remove <name>` on the hub |
 
 Uninstall the hub: `sudo vigosk hub disable && sudo rm /etc/systemd/system/vigosk-hub.service && sudo rm -rf /var/lib/private/vigosk-hub /var/lib/vigosk-hub`.
@@ -356,7 +356,7 @@ easier to attack. In plain terms:
 Proxmox version, CPU % (total + per core), load, CPU temperature and clock,
 memory and swap, mounted filesystem usage (+ LVM-thin pools in privileged
 mode), disk and network throughput, network interface names, uptime, the
-number of processes and the **top 8 processes by CPU (PID, short name, CPU %,
+number of processes and the **top 40 processes by CPU (PID, short name, CPU %,
 memory %)**, and running container/VM counts on Proxmox. It **never** sends
 process command lines (they can contain passwords), environment variables,
 file contents, or users. Run `vigosk-agent sample` to see the exact payload.

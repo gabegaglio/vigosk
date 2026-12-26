@@ -46,7 +46,7 @@ import sys
 import time
 from urllib.parse import urlsplit
 
-VERSION = "0.2.1"
+VERSION = "0.2.2"
 SCHEMA = 1                      # payload schema version understood by the hub
 
 DEFAULT_INTERVAL = 2.0          # seconds between pushes (hub may override)
@@ -56,7 +56,7 @@ DISK_EVERY_S = 30.0             # re-enumerate mounts this often
 THIN_EVERY_S = 60.0             # LVM thin-pool poll (root only; forks `lvs`)
 IFACE_EVERY_S = 60.0            # re-resolve NIC / block-device lists
 SYS_EVERY_S = 300.0             # resend static system info this often
-TOP_N = 8                       # processes sent per scan
+TOP_N = 40                      # processes sent per scan (enough to fill a tall screen)
 MAX_DISKS = 10
 HTTP_TIMEOUT = 10.0
 MAX_RESPONSE = 16 * 1024

@@ -54,7 +54,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-HUB_VERSION = "0.2.1"
+HUB_VERSION = "0.2.2"
 SCHEMA = 1
 
 DEFAULT_STATE = os.environ.get("VIGOSK_HUB_STATE", "") or os.environ.get("STATE_DIRECTORY", "") or "/var/lib/vigosk-hub"
@@ -192,7 +192,7 @@ def sanitize_sample(o):
     if "procs" in o:
         p = _dict(o.get("procs"))
         top = []
-        for t in _list(p.get("top"), 12):
+        for t in _list(p.get("top"), 40):
             t = _dict(t)
             top.append({"pid": _int(t.get("pid"), 0, 2**31) or 0, "name": _str(t.get("name"), 24),
                         "cpu": _num(t.get("cpu"), 0, 1e5) or 0.0, "mem": _num(t.get("mem"), 0, 100) or 0.0})

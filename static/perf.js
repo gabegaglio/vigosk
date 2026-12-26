@@ -101,20 +101,51 @@
     const h = el("div", "pf-head", b.e);
     b.name = el("b", "", h); b.state = el("span", "", h); b.info = el("span", "", h);
     const L = el("div", "pf-col", b.e), R = el("div", "pf-col", b.e);
-    b.cpu = meter(L, "CPU");
-    b.coreBox = el("div", "pf-cores", L);
-    b.mem = meter(L, "MEM"); b.swp = meter(L, "SWP");
+    // CPU and MEM wear the colour of their line in the graph below.
+    b.cpu = meter(L, "CPU"); b.cpu.r.classList.add("pf-cpu");
+    b.coreBox = el("div", "pf-cores pf-cpu", L);
+    b.mem = meter(L, "MEM"); b.mem.r.classList.add("pf-mem"); b.swp = meter(L, "SWP");
     b.load = kv(L, "LOAD"); b.sens = kv(L, "TEMP"); b.net = kv(L, "NET"); b.dio = kv(L, "I/O");
     const svg = document.createElementNS(SVGNS, "svg");
     svg.setAttribute("viewBox", "0 0 " + (HIST - 1) + " 100"); svg.setAttribute("preserveAspectRatio", "none");
     const line = (color) => { const p = document.createElementNS(SVGNS, "polyline"); p.style.stroke = color; svg.appendChild(p); return p; };
-    b.memLine = line("var(--p-mem)"); b.cpuLine = line("var(--p-ok)");
-    const g = el("div", "pf-graph", L); g.title = "CPU (green) and memory (purple), last 6 minutes"; g.appendChild(svg);
-    b.diskBox = el("div", "", R); b.guests = kv(R, "GST");
+    b.memLine = line("var(--p-mem)"); b.cpuLine = line("var(--p-cpu)");
+    const lg = el("div", "pf-row pf-legend", L);
+    const entry = (cls, name) => { const s = el("span", cls, lg); el("i", "", s); el("span", "", s, name + " "); return el("b", "", s); };
+    b.cpuNow = entry("pf-cpu", "CPU"); b.memNow = entry("pf-mem", "MEM");
+    el("span", "p-dim", lg, "6 min");
+    const g = el("div", "pf-graph", L), ax = el("div", "pf-axis", g);
+    for (const t of ["100%", "50%", "0%"]) el("span", "", ax, t);
+    el("div", "pf-plot", g).appendChild(svg);
+    b.diskBox = el("div", "pf-disks", R); b.guests = kv(R, "GST");
     const ph = el("div", "pf-row p-dim", R);
-    el("span", "pf-num", ph, "PID"); el("span", "pf-name", ph, "PROCESS"); el("span", "pf-num", ph, "CPU%"); el("span", "pf-num", ph, "MEM%");
-    b.procBox = el("div", "pf-col", R);
+    el("span", "pf-num pf-pid", ph, "PID"); el("span", "pf-name", ph, "PROCESS"); el("span", "pf-num", ph, "CPU%"); el("span", "pf-num", ph, "MEM%");
+    b.procBox = el("div", "pf-col pf-procs", R);
+    b.procH = 0; b.top = [];
+    blockOf.set(b.procBox, b); procSize.observe(b.procBox);
     return b;
+  }
+  // The process list takes whatever height is left and shows as many whole
+  // rows as fit. Its height never depends on its rows, so this can't loop.
+  const blockOf = new WeakMap();
+  const procSize = new ResizeObserver((es) => {
+    for (const e of es) {
+      const b = blockOf.get(e.target);
+      if (!e.target.isConnected) procSize.unobserve(e.target);
+      else if (b.procH !== e.contentRect.height) { b.procH = e.contentRect.height; fillProcs(b); }
+    }
+  });
+  function fillProcs(b) {
+    const fits = mode === "scroll" ? 12 : Math.floor(b.procH / (fontPx * LINE_H) + 0.02);
+    const ps = b.top.slice(0, fits);
+    rowsTo(b.procs, ps.length, () => {
+      const r = el("div", "pf-row", b.procBox);
+      return { r, pid: el("span", "pf-num pf-pid p-dim", r), name: el("span", "pf-name", r), cpu: el("span", "pf-num", r), mem: el("span", "pf-num", r) };
+    });
+    ps.forEach((p, i) => {
+      const o = b.procs[i];
+      put(o.pid, String(p.pid)); put(o.name, p.name || "?"); put(o.cpu, num(p.cpu).toFixed(1)); put(o.mem, num(p.mem).toFixed(1));
+    });
   }
   // Grow or shrink a list of rows to n, reusing what's there.
   function rowsTo(list, n, make) {
@@ -144,10 +175,10 @@
     // Used swap is normal; only a nearly full one deserves colour.
     setMeter(b.swp, sp, M.swap_total ? pair(M.swap_used, M.swap_total) : "none", level(sp, 80, 95));
     const load = c.load || [], cores = s.cores || per.length || 1;
-    put(b.load, load.map((v) => num(v).toFixed(2)).join("  "), level(num(load[0]) / cores * 100, 100, 200));
-    put(b.sens, temp(c.temp) + "   iowait " + num(c.iow).toFixed(1) + "%", c.temp >= 90 || c.iow >= 30 ? "bad" : c.temp >= 80 || c.iow >= 10 ? "warn" : "");
-    put(b.net, "↓ " + size(m.net.rx) + "/s   ↑ " + size(m.net.tx) + "/s");
-    put(b.dio, "R " + size(m.dio.r) + "/s   W " + size(m.dio.w) + "/s");
+    put(b.load, load.map((v) => num(v).toFixed(2)).join(" "), level(num(load[0]) / cores * 100, 100, 200));
+    put(b.sens, temp(c.temp) + "  wait " + num(c.iow).toFixed(1) + "%", c.temp >= 90 || c.iow >= 30 ? "bad" : c.temp >= 80 || c.iow >= 10 ? "warn" : "");
+    put(b.net, "↓" + size(m.net.rx) + "/s  ↑" + size(m.net.tx) + "/s");
+    put(b.dio, "R " + size(m.dio.r) + "/s W " + size(m.dio.w) + "/s");
     const disks = worst(m).slice(0, 6);
     rowsTo(b.disks, disks.length, () => {
       const r = el("div", "pf-row", b.diskBox), lbl = el("span", "pf-lbl", r);
@@ -157,15 +188,9 @@
     const g = guests(n.guests);
     b.guests.parentNode.hidden = g == null;
     if (g != null) put(b.guests, g + " running");
-    const ps = (n.procs && n.procs.top) || [];
-    rowsTo(b.procs, ps.length, () => {
-      const r = el("div", "pf-row", b.procBox);
-      return { r, pid: el("span", "pf-num p-dim", r), name: el("span", "pf-name", r), cpu: el("span", "pf-num", r), mem: el("span", "pf-num", r) };
-    });
-    ps.forEach((p, i) => {
-      const o = b.procs[i];
-      put(o.pid, String(p.pid)); put(o.name, p.name || "?"); put(o.cpu, num(p.cpu).toFixed(1)); put(o.mem, num(p.mem).toFixed(1));
-    });
+    b.top = (n.procs && n.procs.top) || [];
+    fillProcs(b);
+    put(b.cpuNow, pct(c.pct)); put(b.memNow, pct(M.pct));
     const h = hist.get(n.id);
     if (h) for (const [ln, v] of [[b.cpuLine, h.cpu], [b.memLine, h.mem]]) {
       const off = HIST - v.length;
@@ -202,21 +227,30 @@
 
   // ── Fit: biggest text that still shows a full block per machine ──
   let mode = "", views = new Map(), order = "";
-  const COLS_EM = 46, ROWS_EM = 23;     // roughly what one block needs, in ems
+  // What one block needs, in ems: with every detail / with the extras dropped.
+  const FULL_EM = 46, MIN_EM = 28, ROWS_EM = 23, LINE_H = 1.35;   // LINE_H as in perf.css
+  let fontPx = 13;
   function fit(count) {
     const w = grid.clientWidth, h = grid.clientHeight;
     if (!w || !count) return;
-    let best = 0, cols = 1;
-    for (let c = 1; c <= count; c++) {
-      const f = Math.min(w / c / COLS_EM, h / Math.ceil(count / c) / ROWS_EM);
-      if (f > best) { best = f; cols = c; }
-    }
-    // Phones: full blocks in one scrolling column. Otherwise shrink to
-    // 11 px at most, then switch to the list.
+    const tile = (em) => {
+      let best = 0, cols = 1;
+      for (let c = 1; c <= count; c++) {
+        const f = Math.min(w / c / em, h / Math.ceil(count / c) / ROWS_EM);
+        if (f > best) { best = f; cols = c; }
+      }
+      return { best, cols };
+    };
+    // Phones: full blocks in one scrolling column. Otherwise shrink the
+    // text to 11 px, then drop details per block, then switch to the list.
+    let { best, cols } = tile(FULL_EM);
+    if (best < 10.4) { ({ best, cols } = tile(MIN_EM)); best = Math.min(best, 12); }
     const next = w < 620 ? "scroll" : best >= 10.4 ? "blocks" : "list";
     if (next !== mode) { mode = next; order = ""; }
-    grid.className = "pf-grid" + (mode === "blocks" ? "" : " " + mode);
-    grid.style.fontSize = mode === "blocks" ? Math.max(11, Math.min(20, Math.floor(best * 2) / 2)) + "px" : "";
+    fontPx = mode === "blocks" ? Math.max(11, Math.min(20, Math.floor(best * 2) / 2)) : 13;
+    const em = w / cols / fontPx;           // width each block really gets
+    grid.className = "pf-grid" + (mode !== "blocks" ? " " + mode : em < 33 ? " slim tight" : em < 43 ? " slim" : "");
+    grid.style.fontSize = mode === "blocks" ? fontPx + "px" : "";
     grid.style.gridTemplateColumns = mode === "blocks" ? "repeat(" + cols + ", minmax(0, 1fr))" : "";
     grid.style.gridAutoRows = mode === "blocks" ? "minmax(0, 1fr)" : "";
   }
