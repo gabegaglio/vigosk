@@ -297,7 +297,7 @@ Run these on **an agent machine**:
 | logs | `journalctl -u vigosk-agent -f` |
 | which hub is it paired with? | `sudo vigosk-agent status` |
 | see **exactly** what it sends | `vigosk-agent sample` |
-| update the agent | re-run the installer **without** a code: `curl -fsSL …/agent/install.sh \| sh` (add `-s -- --privileged` if you used it). It keeps the pairing and restarts. Whole fleet, or with an AI assistant: [UPDATING.md](UPDATING.md) |
+| update the agent | re-run the installer **without** a code: `curl -fsSL …/agent/install.sh \| sh` (add `-s -- --privileged` if you used it). It keeps the pairing and restarts. Whole fleet, or with an AI agent: [UPDATING.md](UPDATING.md) |
 | uninstall | `curl -fsSL …/agent/install.sh \| sh -s -- --uninstall`, then `sudo vigosk node remove <name>` on the hub |
 
 Uninstall the hub: `sudo vigosk hub disable && sudo rm /etc/systemd/system/vigosk-hub.service && sudo rm -rf /var/lib/private/vigosk-hub /var/lib/vigosk-hub`.

@@ -1,7 +1,8 @@
-# Updating a vigosk fleet with an AI assistant
+# Updating a vigosk fleet with an AI agent
 
-A playbook for Claude Code (or another coding assistant) that has a shell on
-the hub and SSH to the other machines. Humans can follow it too.
+A playbook for any AI agent with a shell on the hub and SSH to the other
+machines. Humans can follow it too. Without SSH to a node, give the user that
+node's commands to run and wait for the output.
 
 Ask it something like:
 
@@ -11,7 +12,7 @@ Ask it something like:
 There is no auto-update. The hub cannot push code to agents, by design, so
 each machine is updated over your own SSH access.
 
-## Rules for the assistant
+## Rules for the agent
 
 1. **Look first, then show a plan, then wait for a yes.** The plan names the
    target version, every machine and service to be restarted, and the rollback.
@@ -23,6 +24,9 @@ each machine is updated over your own SSH access.
    codes hold keys. Copy them if needed, don't display them.
 5. **A running service is not proof.** An update worked when the hub shows the
    node `online` with fresh data.
+6. **Variables may not survive between commands.** If your tool starts a fresh
+   shell each time, set `SHARE`, `BASE`, `B`, `NODE` and `D` again, with their
+   real values, in every command that uses them.
 
 ## 1. Discover
 
@@ -44,7 +48,8 @@ BASE=http://127.0.0.1:8765        # the dashboard, adjust if the port differs
 git -C "$SHARE" status --short    # prints changes, or an error if not a checkout
 ```
 
-Save this as `fleet-check.sh`. It is the before and after picture:
+Save this as `fleet-check.sh`. It is the before and after picture. If the
+port differs, run it as `BASE=http://127.0.0.1:PORT sh fleet-check.sh`:
 
 ```bash
 curl -fsS "${BASE:-http://127.0.0.1:8765}/api/fleet" | python3 -c '
@@ -160,7 +165,7 @@ If a node is powered off, skip it and list it in the report.
 ## 6. Reload the screens
 
 Open dashboards keep the old page until reloaded. Press `F5` or restart the
-kiosk browser. With `VIGOSK_KIOSK_DEVTOOLS=1` the assistant can send
+kiosk browser. With `VIGOSK_KIOSK_DEVTOOLS=1` the agent can send
 `Page.reload` over `127.0.0.1:9222`. Layout and theme are kept.
 
 ## 7. If something breaks

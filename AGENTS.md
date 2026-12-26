@@ -1,8 +1,29 @@
-# AGENTS.md — tailoring vigosk with an AI assistant
+# AGENTS.md — instructions for AI agents
 
-Open the repo or installed copy in [Claude Code](https://claude.com/claude-code)
-or another coding assistant and ask it to *"Make vigosk fit my system."*
-Humans can follow this playbook too.
+For any AI coding agent, whatever the vendor. Humans can follow it too. Open
+the repo or installed copy in your agent and ask it to *"Make vigosk fit my
+system."* If it doesn't load this file by itself, tell it to read `AGENTS.md`.
+
+**Pick the guide for the task and read all of it before acting:**
+
+| The user wants to | Read |
+| ----------------- | ---- |
+| fit vigosk to their machine, screen or guests | section 2 below |
+| add machines, or fix pairing | `docs/MULTINODE.md` |
+| update a hub or its nodes | `docs/UPDATING.md` |
+| change the code | section 3 below |
+
+**Working rules, for every guide:**
+
+- Confirm which copy serves the dashboard and which browser drives the screen.
+- Preserve existing settings, verify the result and explain how to undo it.
+- The guides need only a shell, no special tools. Each command may run in a
+  fresh shell, so set variables such as `SHARE` again in every command that
+  uses them, and use absolute paths.
+- Commands marked root need `sudo` or a root shell. If you can't enter a
+  password, reach a machine or see the screen, give the user the exact command
+  or keys, wait for the output and continue from it. Never guess a result.
+- No shell at all? Walk the user through the same steps, one at a time.
 
 ## 1. What vigosk is (30-second map)
 

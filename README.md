@@ -24,7 +24,7 @@ A terminal-styled system metrics dashboard for Linux. Renders CPU, memory, GPU, 
 
 ## Contents
 
-- [Install](#install) · [Make it yours with Claude](#make-it-yours-with-claude) · [Usage](#usage) · [Keyboard](#keyboard)
+- [Install](#install) · [Make it yours with an AI agent](#make-it-yours-with-an-ai-agent) · [Usage](#usage) · [Keyboard](#keyboard)
 - [Multi-node (FLEET)](#multi-node-fleet) — full guide in [docs/MULTINODE.md](docs/MULTINODE.md)
 - [Layouts](#layouts) · [Themes](#themes) · [Graph modes](#graph-modes)
 - [Running as a real kiosk](#running-as-a-real-kiosk-panel-boot) · [Architecture](#architecture) · [Security](#security)
@@ -50,12 +50,13 @@ vigosk
 
 The launcher starts the metrics server on `127.0.0.1:8765` and opens your default browser. Use `vigosk --kiosk` for fullscreen Chromium. Press `Ctrl+C` in the launcher terminal to stop the server.
 
-### Make it yours with Claude
+### Make it yours with an AI agent
 
-Open the folder containing `metrics.py` in [Claude Code](https://claude.com/claude-code)
-or another coding assistant. That's usually `~/.local/share/vigosk`,
+Open the folder containing `metrics.py` in any AI coding agent (Claude Code,
+Codex, Gemini CLI, Cursor, Copilot…). That's usually `~/.local/share/vigosk`,
 `/usr/local/share/vigosk` for a system install, or the repo root. Ask it to
-*"make vigosk fit my system"*.
+*"make vigosk fit my system"*. If it doesn't pick up the instructions, tell it
+to read `AGENTS.md` first.
 
 [AGENTS.md](./AGENTS.md) walks the assistant through checking your machine
 and display, confirming what to monitor, and verifying the result. The config
@@ -63,7 +64,7 @@ API handles ping targets, the watch list, weather and the threat feed.
 Theme, layout and ambient rotation live in the kiosk browser. If the
 assistant can't access that screen, it can give you the URL and keys to use.
 Fleet pairing has its own [setup guide](docs/MULTINODE.md).
-Updating hub and nodes: [docs/UPDATING.md](docs/UPDATING.md), written for an assistant to follow.
+Updating hub and nodes: [docs/UPDATING.md](docs/UPDATING.md), written for any agent to follow.
 
 #### Example requests
 
