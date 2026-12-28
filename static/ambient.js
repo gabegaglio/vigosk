@@ -17,8 +17,14 @@
 //                         server strings)
 //   enter() / leave()     optional lifecycle hooks (start/stop polling)
 //   palette()             optional, rebuild cached art on theme change
+//   action(name)          optional, a HUD button with data-amb-action
+//   fps                   optional ceiling for scenes that need less
+//   release               true: init() runs again on every visit, and
+//                         free() drops caches when the scene is left
 //   trails                informational: the scene fades its own canvas
 //                         instead of clearing it — each frame() owns that
+// More scenes live in ambient-live.js and ambient-crew.js: each pushes a
+// factory onto window.__ambientScenes that gets the shared KIT below.
 // The loop only runs while data-layout="ambient" and the tab is
 // visible, so the other layouts pay nothing for this file.
 // Scenes read live numbers from the same /api/stats tick as every
@@ -190,8 +196,28 @@
   const _prevTick = window.layoutOnTick;
   window.layoutOnTick = function (s, sm) {
     if (typeof _prevTick === "function") _prevTick(s, sm);
-    if (s && !s.loading) STATS = s;
+    if (s && !s.loading) { STATS = s; statsAt = performance.now(); }
   };
+
+  // ── Eased telemetry for the art ─────────────────────────────────
+  // Samples arrive about once a second; frames far more often. LIVE holds
+  // smoothed 0..1 levels that glide between samples, so scenes never poll
+  // or jump. When samples stop, levels sink to zero and `ok` turns false.
+  let statsAt = -1e9;
+  const LIVE = { ok: false, cpu: 0, gpu: 0, mem: 0, read: 0, write: 0, disk: 0, rx: 0, tx: 0, net: 0 };
+  // Rates span bytes to gigabytes: 10 KB/s ≈ 0.07, 1 MB/s ≈ 0.45, 100 MB/s ≈ 0.89.
+  const rateLevel = (v) => clamp(Math.log10(1 + (v || 0) / 1e4) / 4.5, 0, 1);
+  function easeLive(dt) {
+    const s = STATS, ok = !!s && performance.now() - statsAt < 10000;
+    const k = 1 - Math.exp(-dt * 1.4), go = (key, v) => { LIVE[key] += ((ok && v ? v : 0) - LIVE[key]) * k; };
+    LIVE.ok = ok;
+    if (!s) return;
+    const d = s.disk || {}, n = s.net || {};
+    go("cpu", clamp((s.cpu?.avg || 0) / 100, 0, 1)); go("gpu", s.gpu?.available ? clamp((s.gpu.busy || 0) / 100, 0, 1) : 0);
+    go("mem", clamp((s.mem?.percent || 0) / 100, 0, 1));
+    go("read", rateLevel(d.read_rate)); go("write", rateLevel(d.write_rate)); go("disk", rateLevel((d.read_rate || 0) + (d.write_rate || 0)));
+    go("rx", rateLevel(n.rx)); go("tx", rateLevel(n.tx)); go("net", rateLevel((n.rx || 0) + (n.tx || 0)));
+  }
 
   // ── Live process groups (/api/procs) ────────────────────────────
   // Per-name groups ranked by usage on the server (all "chromium"
@@ -255,15 +281,19 @@
 
   // Detail card for one process group — opened by tapping a region,
   // stream or column; refreshed with the HUD while it stays open.
-  const card = { name: null, at: 0 };
+  const card = { name: null, at: 0, html: null };   // html: a scene's own card
   const cardEl = document.createElement("div");
   cardEl.className = "amb-card"; cardEl.hidden = true;
   root.appendChild(cardEl);
-  function openCard(name) { card.name = name; card.at = performance.now(); renderCard(); }
+  function openCard(name, html) { card.html = html || null; card.name = name; card.at = performance.now(); renderCard(); }
   function closeCard() { card.name = null; cardEl.hidden = true; }
   function renderCard() {
     if (!card.name) return;
     if (performance.now() - card.at > 20000) { closeCard(); return; }
+    if (card.html) {
+      cardEl.innerHTML = `<button class="amb-card-x" data-amb-action="close-card" aria-label="Close">×</button>${card.html()}`;
+      cardEl.hidden = false; return;
+    }
     const g = PROCS.byName.get(card.name), hist = PROCS.hist.get(card.name) || [];
     const col = g ? HEAT[heatIdx(g.cpu)] : PAL.dim;
     const mb = g && PROCS.memTotal ? (g.mem / 100) * PROCS.memTotal / 1048576 : 0;
@@ -2307,7 +2337,16 @@
   })();
 
   // ── Scene registry + persistence ────────────────────────────────
+  const store = (k, f, ok) => { try { const v = localStorage.getItem("kiosk.ambient." + k); return v != null && ok(v) ? v : f; } catch (e) { return f; } };
+  const save = (k, v) => { try { localStorage.setItem("kiosk.ambient." + k, String(v)); } catch (e) {} };
+  const KIT = {
+    get W() { return W; }, get H() { return H; }, get U() { return U; }, get PAL() { return PAL; }, get FONT() { return FONT; },
+    get HEAT() { return HEAT; }, get STATS() { return STATS; }, get q() { return LEVELS[level].q; }, get showInfo() { return info; },
+    LIVE, PROCS, TAU, press, clamp, lerp, rand, mix, rgba, esc, hash, hsl, ink, halo, dot, glow, clear, heading, heatIdx, heatOf, heatKey,
+    noise3, procsOn, openCard, closeCard, store, save,
+  };
   const SCENES = { neural, threats, flow, signal, tesseract, sonar, cipher };
+  for (const make of window.__ambientScenes || []) Object.assign(SCENES, make(KIT));
   const ORDER = Object.keys(SCENES);
   const ALIAS = { warp: "signal" };   // renamed scenes keep old links/settings working
   const AUTO_STEPS = [1, 2, 5, 10, 15, 30, 60];
@@ -2328,6 +2367,13 @@
   const showInfo = () => info;
   let info = (() => { try { return localStorage.getItem("kiosk.ambient.info") !== "0"; } catch (e) { return true; } })();
   const applyInfo = () => root.classList.toggle("amb-clean", !info);
+  // SMART rotation, transition length, and scenes left out of rotation.
+  const SHOW_STEPS = [30, 60, 90, 180, 300, 600], FADE_STEPS = [300, 650, 1500, 3000];
+  let smartOn = store("smart", "0", () => true) === "1";
+  let minShow = +store("minShow", "90", (v) => SHOW_STEPS.includes(+v));
+  let fadeMs = +store("fadeMs", "650", (v) => FADE_STEPS.includes(+v));
+  let sense = store("sense", "normal", (v) => ["low", "normal", "high"].includes(v));
+  const skipped = new Set(store("skip", "", () => true).split(",").filter((id) => ORDER.includes(id)));
   let scene = SCENES[sceneId];
   let lastHud = "";
   let active = false, raf = 0, last = 0, lastSwitch = performance.now(), hudAt = 0, dockTimer = 0;
@@ -2357,15 +2403,19 @@
     img.width = W; img.height = H; img.className = "amb-still";
     img.getContext("2d").drawImage(canvas, 0, 0);
     canvas.after(img); still = img;
-    img.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 650, easing: "ease-in-out", fill: "forwards" }).onfinish = () => {
+    img.animate([{ opacity: 1 }, { opacity: 0 }], { duration: fadeMs, easing: "ease-in-out", fill: "forwards" }).onfinish = () => {
       img.remove();
       if (still === img) still = null;
     };
   }
 
+  // Hand back a scene's cached art; init() rebuilds it on the next visit.
+  function release() { if (scene.release) { sceneCall("free"); scene._sized = false; } }
+
   function setScene(id, opts) {
     if (!ORDER.includes(id)) return;
-    if (active) { crossfade(); sceneCall("leave"); }
+    if (!opts || !opts.quiet) smart.picked = performance.now();
+    if (active) { crossfade(); sceneCall("leave"); release(); }
     sceneId = id; scene = SCENES[id];
     closeCard(); clearOverlay();
     try { localStorage.setItem("kiosk.ambient.scene", id); } catch (e) {}
@@ -2386,19 +2436,113 @@
   const stackSubs = (h) => h.replace(/<div class="amb-sub">([\s\S]*?)<\/div>/g, (m, inner) =>
     inner.split(/\s+·\s+/).map((t) => t.trim()).filter(Boolean).map((t) => `<div class="amb-sub">${t}</div>`).join(""));
 
+  // ── Frame pacing and adaptive quality ───────────────────────────
+  // A monitor shouldn't be the load it reports. Scenes are paced to the
+  // chosen frame rate (30 by default). In AUTO quality a governor watches
+  // what frames really cost, how many arrive late and how busy the machine
+  // is; it steps detail (`q`, which scenes scale their counts by) and frame
+  // rate down fast, and back up slowly.
+  const LEVELS = [{ q: 1, fps: 60 }, { q: 0.7, fps: 30 }, { q: 0.45, fps: 20 }, { q: 0.3, fps: 12 }];
+  const QUALITY = ["auto", "high", "eco"], FPS = ["15", "30", "60"];
+  let quality = store("quality", "auto", (v) => QUALITY.includes(v));
+  let fpsMax = +store("fps", "30", (v) => FPS.includes(v));
+  let level = quality === "eco" ? 2 : 0;
+  const gov = { cost: 0, late: 0, n: 0, at: 0, calm: 0 };
+  const fpsNow = () => Math.min(fpsMax, scene.fps || 60, quality === "high" ? 60 : LEVELS[level].fps);
+  function setQuality(v) { quality = v; level = v === "eco" ? 2 : 0; gov.calm = 0; save("quality", v); }
+  function govern(now, gap, cost) {
+    const budget = 1000 / fpsNow();
+    gov.cost += (cost - gov.cost) * 0.1; gov.n++;
+    if (gap > budget * 1.6) gov.late++;
+    if (now - gov.at < 2000) return;
+    const late = gov.late / gov.n, cpu = LIVE.ok ? LIVE.cpu : 0;
+    gov.at = now; gov.n = gov.late = 0;
+    root.dataset.detail = LEVELS[level].q;     // what the governor settled on
+    if (quality !== "auto") return;
+    if (cpu > 0.85 || gov.cost > budget * 0.4 || late > 0.3) { level = Math.min(LEVELS.length - 1, level + 1); gov.calm = 0; }
+    else if (cpu < 0.7 && gov.cost < budget * 0.2 && late < 0.1) { if (++gov.calm >= 5 && level) { level--; gov.calm = 0; } }
+    else gov.calm = 0;
+  }
+
+  let nap = 0;
+  function nextFrame(now) {
+    const fps = fpsNow();
+    // Sleep on a timer until just before the due frame: asking for every
+    // animation frame and skipping some would still wake the renderer at 60.
+    if (fps >= 60) raf = requestAnimationFrame(loop);
+    else nap = setTimeout(() => { raf = requestAnimationFrame(loop); }, Math.max(0, 1000 / fps - 3 - (performance.now() - now)));
+  }
+  function stopLoop() { cancelAnimationFrame(raf); clearTimeout(nap); raf = nap = 0; }
+
   function loop(now) {
-    raf = requestAnimationFrame(loop);
-    const dt = clamp((now - last) / 1000, 0.001, 0.05);
+    // Chromium can answer with the previous tick's frame: too early, so wait
+    // for the next one instead of drawing twice as often as asked.
+    if (now - last < 1000 / fpsNow() - 5) { raf = requestAnimationFrame(loop); return; }
+    const gap = now - last, dt = clamp(gap / 1000, 0.001, 0.1);
     last = now;
-    if (auto && now - lastSwitch > autoMin * 60000) step(1, { quiet: true });
+    easeLive(dt);
+    const t0 = performance.now();
     ctx.save(); scene.frame(ctx, dt, now / 1000); ctx.restore();
+    govern(now, gap, performance.now() - t0);
     if (!hudAt || now - hudAt > 1000) {
       hudAt = now;
-      if (!info) { renderCard(); return; }
-      const content = stackSubs(scene.hud());
-      if (content !== lastHud) { hudEl.innerHTML = content; lastHud = content; }
+      if (info) {
+        const content = stackSubs(scene.hud()) + (LIVE.ok || now - lastSwitch < 6000 ? "" : `<div class="amb-sub">waiting for telemetry…</div>`);
+        if (content !== lastHud) { hudEl.innerHTML = content; lastHud = content; }
+      }
       renderCard();
+      if (auto) rotate(now);
     }
+    nextFrame(now);
+  }
+
+  // ── Rotation: by the clock, or SMART (by what the machine is doing) ─
+  // SMART keeps ~20 s rolling averages. The mood furthest over its
+  // threshold wins; the current mood gets 10 points of slack so it can't
+  // flap, every scene stays up for the minimum time, and picking a scene
+  // by hand is left alone for ten minutes.
+  const MOODS = {
+    load:  ["reactor", "neural"],
+    io:    ["ocean", "signal"],
+    mem:   ["metropolis", "tesseract"],
+    procs: ["ecosystem", "tree", "crew", "flow"],
+    calm:  ["aurora", "crew", "hourglass", "life"],
+  };
+  const LIMITS = { load: 65, io: 60, mem: 75, procs: 45 };
+  const SENSE = { low: 12, normal: 0, high: -15 };
+  const smart = { avg: { load: 0, io: 0, mem: 0, procs: 0 }, mood: "calm", at: 0, count: null, picked: -1e9 };
+  const included = (id) => SCENES[id] && !skipped.has(id);
+  function rotate(now) {
+    if (document.querySelector(".theme-modal.show, .vigosk-menu.show") || press.on) return;
+    if (!smartOn) {
+      if (now - lastSwitch > autoMin * 60000) {
+        const list = ORDER.filter((id) => included(id) || id === sceneId);
+        if (list.length > 1) setScene(list[(list.indexOf(sceneId) + 1) % list.length], { quiet: true });
+      }
+      return;
+    }
+    const dt = clamp((now - smart.at) / 1000, 0, 5), k = 1 - Math.exp(-dt / 20), n = STATS?.procs;
+    smart.at = now;
+    if (!LIVE.ok) return;
+    const churn = smart.count == null || n == null || !dt ? 0 : Math.abs(n - smart.count) / dt;
+    smart.count = n;
+    const live = { load: Math.max(LIVE.cpu, LIVE.gpu) * 100, io: Math.max(LIVE.disk, LIVE.net) * 100, mem: LIVE.mem * 100, procs: clamp(churn * 10, 0, 100) };
+    let best = "calm", top = 0;
+    for (const m of Object.keys(LIMITS)) {
+      smart.avg[m] += (live[m] - smart.avg[m]) * k;
+      const over = smart.avg[m] - LIMITS[m] - SENSE[sense] + (m === smart.mood ? 10 : 0);
+      if (over > top) { top = over; best = m; }
+    }
+    if (now - lastSwitch < minShow * 1000 || now - smart.picked < 600000) return;
+    const list = MOODS[best].filter(included);
+    const changed = best !== smart.mood;
+    smart.mood = best;
+    if (!list.length) return;
+    const at = list.indexOf(sceneId);
+    // Same mood: stay, but walk through its scenes every few minutes.
+    if (at >= 0 && (!changed && now - lastSwitch < Math.max(5, minShow / 60) * 60000 || list.length < 2)) return;
+    if (at >= 0 && changed) return;
+    setScene(list[(at + 1) % list.length], { quiet: true });
   }
 
   function sync() {
@@ -2407,9 +2551,9 @@
     active = want;
     if (active) {
       readPalette(); resize(); sceneCall("enter"); lastSwitch = last = performance.now();
-      raf = requestAnimationFrame(loop); renderDock(); showTip();
+      smart.at = last; gov.at = last; stopLoop(); raf = requestAnimationFrame(loop); renderDock(); showTip();
     } else {
-      cancelAnimationFrame(raf); raf = 0; sceneCall("leave"); clearOverlay();
+      stopLoop(); sceneCall("leave"); release(); clearOverlay();
       clearTimeout(dockTimer); clearTimeout(rzT); clearTimeout(holdTimer); clearTimeout(tipTimer);
       root.classList.remove("amb-awake", "amb-tipping");
       configRequest?.abort(); configRequest = null;
@@ -2452,6 +2596,7 @@
   // app.js calls these. One control: OFF → 1 … 60 MIN → OFF.
   function saveRotation() {
     try { localStorage.setItem("kiosk.ambient.auto", auto ? "1" : "0"); localStorage.setItem("kiosk.ambient.autoMin", String(autoMin)); } catch (e) {}
+    save("smart", smartOn ? 1 : 0); smart.picked = -1e9;
     lastSwitch = performance.now();
   }
   function toggleAuto() { auto = !auto; saveRotation(); }
@@ -2465,15 +2610,57 @@
     },
   };
   window.__ambientRotation = {
-    label: () => (auto ? `EVERY ${autoMin} MIN` : "OFF"),
+    label: () => (!auto ? "OFF" : smartOn ? "SMART" : `EVERY ${autoMin} MIN`),
     cycle() {
-      if (!auto) { auto = true; autoMin = AUTO_STEPS[0]; }
+      if (!auto) { auto = true; smartOn = true; }
+      else if (smartOn) { smartOn = false; autoMin = AUTO_STEPS[0]; }
       else if (autoMin === AUTO_STEPS[AUTO_STEPS.length - 1]) auto = false;
       else autoMin = AUTO_STEPS[AUTO_STEPS.indexOf(autoMin) + 1];
       saveRotation();
       return this.label();
     },
   };
+
+  // ── AMBIENT SCENES settings modal ───────────────────────────────
+  const after = (list, v) => list[(list.indexOf(v) + 1) % list.length];
+  const span = (sec) => (sec < 60 ? sec + " S" : sec / 60 + " MIN");
+  const ROWS = [
+    ["ROTATION", () => window.__ambientRotation.label(), () => window.__ambientRotation.cycle()],
+    ["SMART · SHORTEST STAY", () => span(minShow), () => save("minShow", (minShow = after(SHOW_STEPS, minShow)))],
+    ["SMART · SENSITIVITY", () => sense.toUpperCase(), () => save("sense", (sense = after(["low", "normal", "high"], sense)))],
+    ["TRANSITION", () => fadeMs / 1000 + " S", () => save("fadeMs", (fadeMs = after(FADE_STEPS, fadeMs)))],
+    ["FRAME RATE", () => "UP TO " + fpsMax, () => save("fps", (fpsMax = +after(FPS, String(fpsMax))))],
+    ["QUALITY", () => quality.toUpperCase(), () => setQuality(after(QUALITY, quality))],
+    ...Object.values(SCENES).flatMap((s) => s.settings || []),
+  ];
+  const modal = document.getElementById("ambient-modal"), rowsEl = document.getElementById("ambient-settings");
+  function renderSettings() {
+    rowsEl.innerHTML = `<div class="settings-section">${ROWS.map(([label, value], i) =>
+      `<button class="settings-btn" data-row="${i}"><span class="settings-btn-label">${label}</span><span class="settings-btn-value">${esc(value())}</span></button>`).join("")}</div>
+      <div class="settings-section"><div class="settings-section-title">SCENES IN ROTATION</div><div class="amb-picks">${ORDER.map((id) =>
+      `<button class="amb-chip${skipped.has(id) ? "" : " on"}" data-pick="${id}">${SCENES[id].label}</button>`).join("")}</div></div>`;
+  }
+  if (modal && rowsEl) {
+    window.__ambientSettings = {
+      open() { renderSettings(); modal.classList.add("show"); },
+      close() { modal.classList.remove("show"); },
+    };
+    modal.addEventListener("pointerdown", (e) => e.stopPropagation());
+    modal.addEventListener("pointerup", (e) => e.stopPropagation());
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) { window.__ambientSettings.close(); return; }
+      const b = e.target.closest("[data-row],[data-pick]");
+      if (!b) return;
+      e.stopPropagation();
+      if (b.dataset.row) ROWS[b.dataset.row][2]();
+      else {
+        const id = b.dataset.pick;
+        if (!skipped.delete(id)) skipped.add(id);
+        save("skip", [...skipped].join(","));
+      }
+      renderSettings();
+    });
+  }
 
   let configRequest;
   async function enableThreatFeed() {
@@ -2502,7 +2689,8 @@
       if (b.dataset.scene) setScene(b.dataset.scene);
       else if (b.dataset.ambAction === "scene-reset") sceneCall("reset");
       else if (b.dataset.ambAction === "enable-threats") enableThreatFeed();
-      else if (b.dataset.ambAction === "settings" && window.__kioskOpenSettings) window.__kioskOpenSettings();
+      else if (b.dataset.ambAction === "settings") { if (window.__kioskOpenSettings) window.__kioskOpenSettings(); }
+      else if (b.dataset.ambAction) { sceneCall("action", b.dataset.ambAction); hudAt = 0; }
     });
   }
 

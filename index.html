@@ -94,6 +94,10 @@
           <span class="settings-btn-label">SCENE ROTATION</span>
           <span class="settings-btn-value" id="settings-ambrot-value">OFF</span>
         </button>
+        <button class="settings-btn" id="settings-ambient-btn">
+          <span class="settings-btn-label">AMBIENT SCENES</span>
+          <span class="settings-btn-value">configure</span>
+        </button>
         <button class="settings-btn" id="settings-ambinfo-btn">
           <span class="settings-btn-label">SCENE INFO</span>
           <span class="settings-btn-value" id="settings-ambinfo-value">SHOWN</span>
@@ -117,6 +121,16 @@
       </div>
     </div>
     <div class="theme-modal-hint">tap a row to change</div>
+  </div>
+</div>
+
+<!-- Ambient settings — rows are built by static/ambient.js. -->
+<div class="theme-modal settings-modal ambient-modal" id="ambient-modal" aria-hidden="true">
+  <div class="theme-modal-box">
+    <button class="modal-back" data-back="ambient" aria-label="Back to settings">← BACK</button>
+    <div class="theme-modal-title">AMBIENT SCENES</div>
+    <div class="settings-grid" id="ambient-settings"></div>
+    <div class="theme-modal-hint">tap a row to change · tap a scene to include it in rotation</div>
   </div>
 </div>
 
@@ -1037,6 +1051,8 @@
 <script src="static/fleet.js"></script>
 <script src="static/perf.js"></script>
 <script src="static/ambient-map.js"></script>
+<script src="static/ambient-live.js"></script>
+<script src="static/ambient-crew.js"></script>
 <script src="static/ambient.js"></script>
 </body>
 </html>

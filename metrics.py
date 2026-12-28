@@ -21,6 +21,7 @@ import shutil
 import socket
 import ssl
 import subprocess
+import sys
 import threading
 import time
 import urllib.request
@@ -46,6 +47,8 @@ STATIC_FILES: dict[str, tuple[Path, str]] = {
     "/static/fleet.js":    (STATIC_DIR / "fleet.js",    "application/javascript; charset=utf-8"),
     "/static/ambient.css": (STATIC_DIR / "ambient.css", "text/css; charset=utf-8"),
     "/static/ambient.js":  (STATIC_DIR / "ambient.js",  "application/javascript; charset=utf-8"),
+    "/static/ambient-live.js": (STATIC_DIR / "ambient-live.js", "application/javascript; charset=utf-8"),
+    "/static/ambient-crew.js": (STATIC_DIR / "ambient-crew.js", "application/javascript; charset=utf-8"),
     "/static/perf.css": (STATIC_DIR / "perf.css", "text/css; charset=utf-8"),
     "/static/perf.js":  (STATIC_DIR / "perf.js",  "application/javascript; charset=utf-8"),
     "/static/ambient-map.js": (STATIC_DIR / "ambient-map.js", "application/javascript; charset=utf-8"),
@@ -408,6 +411,73 @@ def _save_config(cfg: dict) -> bool:
 def _get_config() -> dict:
     with _CONFIG_LOCK:
         return json.loads(json.dumps(_CONFIG))
+
+# ── Crew (AMBIENT → CREW) ────────────────────────────────────────────
+# The little workers of each machine: which process each one looks after,
+# since when, and how much it has worked. Their looks are derived from the
+# machine name in the browser, so only this is stored. Lives beside the
+# config; written only when a browser showing the scene sends an update.
+CREW_PATH = CONFIG_PATH.with_name("vigosk-crew.json")
+CREW_SIZE = 10
+CREW_ROOMS_MAX = 32
+_CREW_LOCK = threading.Lock()
+_CREW: dict | None = None
+
+
+def _crew_num(v, lo: float, hi: float) -> float:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return lo
+    return min(hi, max(lo, f)) if f == f else lo
+
+
+def _crew_workers(raw) -> list:
+    out = []
+    for i, w in enumerate(raw[:CREW_SIZE] if isinstance(raw, list) else []):
+        w = w if isinstance(w, dict) else {}
+        out.append({"job": str(w.get("job") or "")[:32],
+                    "hired": int(_crew_num(w.get("hired"), 0, 4e9)),
+                    "seen": int(_crew_num(w.get("seen"), 0, 4e9)),
+                    "xp": round(_crew_num(w.get("xp"), 0, 1e9), 1)})
+    return out
+
+
+def _crew_load() -> dict:
+    """Saved rooms (call with _CREW_LOCK held)."""
+    global _CREW
+    if _CREW is None:
+        rooms = {}
+        try:
+            for name, ws in (json.loads(CREW_PATH.read_text()).get("rooms") or {}).items():
+                rooms[str(name)[:32]] = _crew_workers(ws)
+        except FileNotFoundError:
+            pass
+        except Exception as e:
+            print(f"[crew] load failed: {e}", flush=True)
+        _CREW = {"rooms": rooms}
+    return _CREW
+
+
+def _crew_save(room: str, workers: list) -> bool:
+    with _CREW_LOCK:
+        crew = _crew_load()
+        old = crew["rooms"].get(room)
+        if old is None and len(crew["rooms"]) >= CREW_ROOMS_MAX:
+            return False
+        # Two screens can show the same room: experience never goes back.
+        for i, w in enumerate(workers):
+            if old and i < len(old) and old[i]["job"] == w["job"]:
+                w["xp"] = max(w["xp"], old[i]["xp"])
+        crew["rooms"][room] = workers
+        try:
+            tmp = CREW_PATH.with_suffix(".json.tmp")
+            tmp.write_text(json.dumps(crew))
+            tmp.replace(CREW_PATH)
+            return True
+        except Exception as e:
+            print(f"[crew] save failed: {e}", flush=True)
+            return False
 
 # ── WAN/LAN classification ───────────────────────────────────────────
 # Interfaces we never count as LAN even when up. Loopback, container /
@@ -1359,6 +1429,7 @@ def _compute_top_procs(limit: int = 20) -> list:
                     name = p.name()
                 except (psutil.AccessDenied, psutil.ZombieProcess):
                     name = ""
+                ppid = p.ppid()
                 try:
                     user = _uid_name(p.uids().real)
                 except (psutil.AccessDenied, psutil.ZombieProcess):
@@ -1368,6 +1439,7 @@ def _compute_top_procs(limit: int = 20) -> list:
             continue
         rows.append({
             "pid": pid,
+            "ppid": ppid,
             "name": (name or "")[:24],
             "user": user[:10],
             "cpu": cpu,
@@ -1427,6 +1499,8 @@ def _fast_loop() -> None:
 
     freq_mhz = 0.0
     cpu_temp: float | None = None
+    temp_max: float | None = None
+    fans: list = []
     wan_ip: str | None = None
     lan_ips: list = []
     tick = 0
@@ -1539,13 +1613,23 @@ def _fast_loop() -> None:
                     freq_mhz = 0.0
                 try:
                     temps = psutil.sensors_temperatures()
-                    cpu_temp = None
+                    cpu_temp = temp_max = None
                     for label in ("coretemp", "k10temp", "cpu_thermal", "acpitz"):
                         if label in temps and temps[label]:
                             cpu_temp = temps[label][0].current
+                            # The chip's own limit; bogus values (0, 65261) dropped.
+                            for lim in (temps[label][0].high, temps[label][0].critical):
+                                if lim and 40 < lim < 130:
+                                    temp_max = lim
+                                    break
                             break
                 except Exception:
-                    cpu_temp = None
+                    cpu_temp = temp_max = None
+                try:
+                    fans = [{"label": (f.label or chip)[:24], "rpm": int(f.current)}
+                            for chip, fs in psutil.sensors_fans().items() for f in fs][:8]
+                except Exception:
+                    fans = []             # no sensor support on this machine
             tick += 1
 
             snap = {
@@ -1559,9 +1643,11 @@ def _fast_loop() -> None:
                     "per_raw": list(cpu_per_raw),
                     "freq_mhz": freq_mhz,
                     "temp_c": cpu_temp,
+                    "temp_max": temp_max,
                     "count": cpu_count,
                     "model": CPU_MODEL,
                 },
+                "fans": fans,
                 "load": [load1, load5, load15],
                 "mem": {
                     "total": mem.total,
@@ -1698,6 +1784,13 @@ def snapshot() -> dict:
 
 
 # ── HTTP ─────────────────────────────────────────────────────────────
+class Server(ThreadingHTTPServer):
+    def handle_error(self, request, client_address):
+        # A browser cancelling a request mid-reply is normal, not an error.
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
+
+
 class Handler(BaseHTTPRequestHandler):
     # Keep connections open: the dashboard polls up to 10 times a second,
     # and HTTP/1.0 costs a new socket and a new thread for every poll.
@@ -1755,6 +1848,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/threats":
             self._send_json(200, _threats_payload(u.query or ""))
             return
+        if path == "/api/crew":
+            with _CREW_LOCK:
+                self._send_json(200, _crew_load())
+            return
         if path == "/api/services":
             self._send_json(200, _services_payload())
             return
@@ -1801,7 +1898,7 @@ class Handler(BaseHTTPRequestHandler):
         # be parsed as the next request. Writes are rare: always close.
         self.close_connection = True
         path = urlsplit(self.path).path
-        if path != "/api/config":
+        if path not in ("/api/config", "/api/crew"):
             self.send_error(404)
             return
         if not self._api_guard():
@@ -1823,6 +1920,14 @@ class Handler(BaseHTTPRequestHandler):
             parsed = json.loads(raw.decode("utf-8") or "{}")
         except Exception:
             self._send_json(400, {"error": "invalid JSON"})
+            return
+        if path == "/api/crew":
+            room = str(parsed.get("room") or "").strip()[:32] if isinstance(parsed, dict) else ""
+            workers = _crew_workers(parsed.get("workers")) if room else []
+            if not workers:
+                self._send_json(400, {"error": "room and workers required"})
+            else:
+                self._send_json(200, {"saved": _crew_save(room, workers)})
             return
         global _CONFIG
         clean = _sanitize_config(parsed)
@@ -1852,7 +1957,7 @@ def main():
     except ValueError:
         port = 8765
     addr = (host, port)
-    srv = ThreadingHTTPServer(addr, Handler)
+    srv = Server(addr, Handler)
     print(f"vigosk metrics server listening on http://{addr[0]}:{addr[1]}")
     srv.serve_forever()
 

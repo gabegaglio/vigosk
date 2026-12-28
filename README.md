@@ -227,6 +227,15 @@ It is also the cheapest view to run: one request every two seconds and no animat
 | **TESSERACT** | a slowly turning 4D hypercube holding up to 400 running processes, grouped by name into its eight cells and coloured like a heatmap: each process by its CPU, with a soft heat cloud over busy groups. Drag to look around (the ambient spin pauses while you do). Pinch or scroll toward a process to fly to it — a reticle marks the target and the HUD shows how many steps away you are — and every dot is named once you're close. Two fingers roam; tap a point to fly to it and open its process card. |
 | **SONAR** | a radar sweep over watched containers. Bearing is fixed per host, range shows ping latency and down hosts pulse. Drag to spin the sweep. |
 | **CIPHER** | digital rain whose bright columns spell this machine — process names (white when idle → red when pegging a core; busier ones fall more often), watched hosts and live readouts (CPU, MEM, load, uptime). Tap a process column to inspect it. |
+| **CREW** | ten little pixel-art workers who live in this machine. Every machine has its own crew, with looks and names generated from its hostname; each worker looks after one process and types faster the more CPU it uses. Quiet ones get coffee, visit each other or nap. Jobs, hire dates and experience are saved on the server. Tap a worker to meet it; **NEXT MACHINE** visits paired machines. |
+| **ECOSYSTEM** | one organism per process group: size = memory, energy = CPU, colour = kind of work. They appear and fade with their process. Tap to inspect, press for names. |
+| **OCEAN** | wave height = disk throughput, chop = network; received and sent traffic roll in opposite directions in their own colours. |
+| **HOURGLASS** | real uptime. The sand level is how far the current 24 hours of uptime have run; the falling sparks are decoration. |
+| **TREE** | real parent → child process links, branch width = CPU + memory of everything on it. The busiest branches are opened first; the rest is folded into small buds. |
+| **METROPOLIS** | a building per process group: height = memory, lit windows = CPU, built-up lots = total memory in use. Heights compare groups and can count shared memory twice; the totals in the corner come from the system and don't. |
+| **REACTOR** | core colour and outer gauge = CPU temperature against the chip's own limit, inner ring = each core, second ring = GPU, turbines = fans at their real speed. Missing sensors are left out. |
+| **AURORA** | light = network, motion and colour shift = CPU and disk activity. |
+| **LIFE** | Conway's Game of Life. Load drops in new gliders, the rules are never bent, and it reseeds when it stops changing. Draw with a finger; speed, grid and colours are in the settings. |
 
 Process scenes read `/api/procs` (per-name groups from the same process sampler the PROCS widget uses, polled every 2 s only while one of them is on screen), so they adapt to whatever the host runs. Nothing sits on top of the art: press and hold anywhere to bring up the scene bar and the ⚙ settings button.
 
@@ -234,7 +243,17 @@ Process scenes read `/api/procs` (per-name groups from the same process sampler 
 
 ![ambient — TESSERACT: every process in a 4D hypercube](docs/screenshots/ambient-tesseract.png)
 
-For a pure ambient screen, set **Settings → SCENE INFO** to HIDDEN: titles, stats and legends disappear and only the art remains (tap cards and the press-and-hold scene bar still work). To rotate through all scenes, set **Settings → SCENE ROTATION** (tap to cycle OFF → every 1, 2, 5, 10, 15, 30 or 60 minutes), or press `R` to toggle it. Open a scene directly with `?layout=ambient&scene=threats`. The layout is saved. To save the scene for future visits without the query, select it in the scene bar.
+![ambient — AURORA: curtains driven by network and activity](docs/screenshots/ambient-aurora.png)
+
+**Settings → AMBIENT SCENES** holds the rest: which scenes take part in rotation, how long transitions take, and how much work the art may cause.
+
+- **SMART rotation** picks scenes by what the machine is doing: CPU/GPU load → REACTOR, disk/network → OCEAN, memory → METROPOLIS, processes coming and going → ECOSYSTEM, and calm ones such as AURORA or CREW when it's quiet. It uses ~20 s averages and a minimum stay, so it doesn't flap. Picking a scene by hand pauses it for ten minutes.
+- **FRAME RATE** caps drawing at 15, 30 (default) or 60 fps.
+- **QUALITY** AUTO lowers detail and frame rate when the machine is above 85% CPU or frames get slow, and brings them back when things calm down. HIGH and ECO are fixed.
+
+Scenes only use resources while they're on screen. On the reference machine (integrated GPU, 1280×400, 30 fps) Chromium uses roughly 10–40% of one CPU core with a scene up, depending on the scene, and about 1% in PERFORMANCE mode.
+
+For a pure ambient screen, set **Settings → SCENE INFO** to HIDDEN: titles, stats and legends disappear and only the art remains (tap cards and the press-and-hold scene bar still work). To rotate through all scenes, set **Settings → SCENE ROTATION** (tap to cycle OFF → SMART → every 1, 2, 5, 10, 15, 30 or 60 minutes), or press `R` to toggle it. Open a scene directly with `?layout=ambient&scene=threats`. The layout is saved. To save the scene for future visits without the query, select it in the scene bar.
 
 Default, gauges, heatmap and flowstrip each have their own widget settings (`W`). Reset them with the `↻` on the layout swatch (`L`) or in the Widgets modal.
 
@@ -262,7 +281,7 @@ Press `G` to pick a graph style. The browser remembers your choice in `kiosk.gra
   │  app.js            │◄─►│  • /  /static/…           │      │  every 2 s          │
   │  layouts.js        │   │  • /api/stats  (10 Hz)    │      │  (no open ports)    │
   │  fleet.js          │   │  • /api/config            │
-  │  ambient.js        │   │  • /api/threats (opt-in)  │      └─────────┬───────────┘
+  │  ambient*.js       │   │  • /api/threats (opt-in)  │      └─────────┬───────────┘
   └────────────────────┘   │  • /api/fleet ─────┐      │                │ HTTPS push,
                            │  daemon samplers:  │      │                │ pinned cert
                            │  fast/proc/ping/   │      │                ▼

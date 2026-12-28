@@ -3078,6 +3078,7 @@ const _MODAL_NAV = {
   "theme-modal":    { sel: ".theme-swatch",      cols: 3 },
   "layouts-modal":  { sel: ".layout-swatch",     cols: 2 },
   "graph-modal":    { sel: ".graph-swatch",      cols: 2 },
+  "ambient-modal":  { sel: ".settings-btn, .amb-chip", cols: 1 },
 };
 const _modalFocusIdx = {};
 
@@ -3147,7 +3148,7 @@ function _widgetsRowClick(selector) {
 function _routeModalKey(e) {
   // Identify which modal is on top. The check order matches the
   // back-navigation chain so sub-modals win over the settings modal.
-  const order = ["widgets-modal", "graph-modal", "network-modal", "containers-modal", "theme-modal", "layouts-modal", "settings-modal"];
+  const order = ["ambient-modal", "widgets-modal", "graph-modal", "network-modal", "containers-modal", "theme-modal", "layouts-modal", "settings-modal"];
   let active = null;
   for (const id of order) {
     const el = document.getElementById(id);

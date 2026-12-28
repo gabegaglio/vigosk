@@ -31,7 +31,7 @@ system."* If it doesn't load this file by itself, tell it to read `AGENTS.md`.
 | ----- | ------- | ----- |
 | Server | `metrics.py` | Python + psutil, background samplers, HTTP on `127.0.0.1:8765` by default, serves `index.html` and allowlisted static files |
 | Dashboard | `static/app.js`, `static/layouts.js`, `static/fleet.js` | default layout + refresh, layout picker + keys + widgets, fleet views |
-| Ambient | `static/ambient.js`, `static/ambient.css`, `static/ambient-map.js`, `static/ambient-map-detail.js` | canvas scenes and map data (key `0`) |
+| Ambient | `static/ambient.js` (engine + first scenes), `static/ambient-live.js` (telemetry scenes), `static/ambient-crew.js` (CREW), `static/ambient.css`, `static/ambient-map.js`, `static/ambient-map-detail.js` | canvas scenes and map data (key `0`) |
 | Performance | `static/perf.js`, `static/perf.css` | lean fleet view (key `P`), reads only `/api/fleet`, ignores themes |
 | Themes | `static/style.css`, `static/themes.css` | base variables and overrides |
 | Threat feed | `threats.py`, `assets/country-centroids.json` | opt-in, with local fail2ban bans if readable |
@@ -143,14 +143,24 @@ before changing `localStorage`. Set keys there and reload, or use the UI.
   plus `perf` (key `P`; `kiosk.perfReturn` is the layout it goes back to).
 - `kiosk.theme` — see `THEMES` in `static/app.js` (e-ink is `eink`).
   `kiosk.tempUnit` (`C`/`F`) controls hardware temperatures separately.
-- `kiosk.ambient.scene` — `neural threats flow signal tesseract sonar cipher`.
+- `kiosk.ambient.scene` — `neural threats flow signal tesseract sonar
+  cipher ecosystem ocean hourglass tree metropolis reactor aurora life crew`.
   `←`/`→` or the scene bar (press and hold the screen) save a choice. `?layout=ambient&scene=sonar` saves
   the layout but only overrides the scene on load. Remove query overrides
   when testing saved defaults.
 - `kiosk.ambient.info` (`"0"` = Settings → SCENE INFO HIDDEN: art only, no titles/stats).
 - `R` toggles rotation through all scenes (`kiosk.ambient.auto`, `"1"` on, `"0"` off).
   Settings → SCENE ROTATION sets `kiosk.ambient.autoMin` (1, 2, 5, 10, 15, 30 or 60,
-  default 5). Rotating a subset requires a code change.
+  default 5). `kiosk.ambient.skip` lists scenes left out (comma-separated).
+- `kiosk.ambient.smart` (`"1"` = rotate by activity instead of by the clock),
+  `.minShow` (seconds: 30 60 90 180 300 600), `.sense` (`low normal high`),
+  `.fadeMs` (300 650 1500 3000), `.fps` (15 30 60, default 30), `.quality`
+  (`auto high eco`), `.lifeSpeed` (`slow normal fast`), `.lifeGrid` (`coarse
+  normal fine`), `.lifeInk` (`theme ember ocean mono`). All are rows in
+  Settings → AMBIENT SCENES. SMART thresholds are `LIMITS` in `ambient.js`.
+- CREW jobs and experience live in `vigosk-crew.json` beside the config
+  (GET/POST `/api/crew`, same guards as `/api/config`). It names processes:
+  never commit it. Deleting it hires a new crew.
 
 `vigosk --kiosk` uses `${TMPDIR:-/tmp}/vigosk-kiosk-profile`, which can be
 cleared at reboot. The separate `kiosk.sh` runs Chromium with `--kiosk`,
@@ -175,7 +185,12 @@ Follow `docs/UPDATING.md`: plan first, hub before nodes, one node at a time.
 
 ## 3. Changing the code
 
-- Only render the active layout. Stop scene polling when hidden.
+- **Performance is a feature. Nothing may use resources unless it is on
+  screen.** Only render the active layout; no timers, polling, listeners or
+  caches may outlive a scene or layout. A monitor must not be the load it
+  shows, so measure Chromium's CPU before and after a visual change
+  (`/proc/<pid>/stat` of the browser, GPU and renderer processes): most of
+  the cost is the GPU process, which JS profiling doesn't show.
 - Match the surrounding style. Read machine details from config or the API.
 - Use CSS variables and canvas `PAL`. Scale with `clamp()`/`vmin` or `U`/`DPR`.
   Check `eink` and `wireframe`, 800×480, 1280×400 and 1080p.
@@ -187,8 +202,20 @@ Follow `docs/UPDATING.md`: plan first, hub before nodes, one node at a time.
 For an **ambient scene**, register `label`, `init(w,h)`, `frame(ctx,dt,t)`
 (times in seconds, clear or fade each frame yourself) and `hud()` (HTML,
 ~1 Hz) in `SCENES` in `static/ambient.js`. Optional hooks include
+`action(name)` (HUD buttons with `data-amb-action`),
 `enter()`, `leave()`, `stir(x,y,vx,vy,down)`, `tap(x,y)`, `pinch(factor,x,y)`,
 `wheel(factor,x,y)` and `reset()`. Add a README row.
+
+New scenes go in their own file: push a factory onto `window.__ambientScenes`
+(see `ambient-live.js`) and use the KIT it receives. Keep them cheap:
+- read `K.LIVE` (eased 0–1 telemetry) and `K.STATS`; don't fetch your own
+- set `fps` to the least that looks right, scale counts with `K.q` (1 → 0.3)
+- set `release: true` and drop canvases in `free()`; start polling
+  (`K.procsOn(true)`) in `enter()` and stop it in `leave()`
+- draw what doesn't move once into a cached canvas; draw soft things small
+  and scale them up; avoid blur filters and many separate glows
+- reuse colour arrays: `halo()` keeps one sprite per colour object
+- omit missing sensors, never invent values; label what is decorative
 
 For a **layout**, add markup to `index.html`, visibility rules to
 `static/layouts.css` and a `currentLayout`-guarded renderer chained onto

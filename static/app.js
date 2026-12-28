@@ -1220,6 +1220,7 @@ _wireSettingsBtn("settings-layout-btn", () => {
   if (typeof window.__kioskOpenLayouts === "function") window.__kioskOpenLayouts();
 });
 _wireSettingsBtn("settings-graph-btn",  openGraphModal);
+_wireSettingsBtn("settings-ambient-btn", () => { if (window.__ambientSettings) window.__ambientSettings.open(); });
 _wireSettingsBtn("settings-widgets-btn", () => {
   if (typeof window.__kioskOpenWidgets === "function") window.__kioskOpenWidgets();
 });
@@ -1254,7 +1255,7 @@ _wireInlineSettingsBtn("settings-ambinfo-btn", () => {
   if (window.__ambientInfo && el) el.textContent = window.__ambientInfo.toggle();
 });
 // SCENE ROTATION row cycles the AMBIENT layout's auto-rotate:
-// OFF → every 1 … 60 min → OFF (state lives in ambient.js).
+// OFF → SMART → every 1 … 60 min → OFF (state lives in ambient.js).
 _wireInlineSettingsBtn("settings-ambrot-btn", () => {
   const el = document.getElementById("settings-ambrot-value");
   if (window.__ambientRotation && el) el.textContent = window.__ambientRotation.cycle();
@@ -1292,6 +1293,7 @@ _wireBackBtn("graph-modal",   closeGraphModal);
 _wireBackBtn("layouts-modal", () => {
   if (typeof window.__kioskCloseLayouts === "function") window.__kioskCloseLayouts();
 });
+_wireBackBtn("ambient-modal", () => { if (window.__ambientSettings) window.__ambientSettings.close(); });
 _wireBackBtn("widgets-modal", () => {
   if (typeof window.__kioskCloseWidgets === "function") window.__kioskCloseWidgets();
 });
@@ -1830,6 +1832,7 @@ window.addEventListener("keydown", (e) => {
     closeGraphModal();
     closeNetworkModal();
     closeContainersModal();
+    if (window.__ambientSettings) window.__ambientSettings.close();
     closeSettingsModal();
   }
 });

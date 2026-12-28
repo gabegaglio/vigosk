@@ -225,3 +225,14 @@
 
 /* SCENE INFO hidden (Settings): art only. */
 .amb-clean .amb-hud, .amb-clean .amb-tip { display: none; }
+
+/* ── AMBIENT SCENES settings: which scenes take part in rotation ── */
+.amb-picks { display: flex; flex-wrap: wrap; gap: 0.35em; }
+.amb-picks .amb-chip { font-size: 11px; color: var(--dim); border: 1px solid var(--dim-2); }
+.amb-picks .amb-chip.on { color: var(--bg); }
+.amb-btn {
+  position: relative; pointer-events: auto; cursor: pointer; margin: 0.4em 0.4em 0 0;
+  font: inherit; font-size: 0.85em; font-weight: 700; letter-spacing: 0.1em; padding: 0.35em 0.8em;
+  color: var(--fg); background: var(--bg); border: 1px solid var(--amb-line); border-radius: 3px;
+}
+.amb-face { float: right; width: 5.4em; image-rendering: pixelated; margin: 1.4em 0 0 0.6em; }
