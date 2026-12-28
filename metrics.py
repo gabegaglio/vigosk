@@ -15,7 +15,9 @@ import importlib.util
 import ipaddress
 import json
 import os
+import pwd
 import re
+import shutil
 import socket
 import ssl
 import subprocess
@@ -639,7 +641,7 @@ def _gpu_dedicated_temp() -> float | None:
     except Exception:
         pass
     # NVIDIA: nvidia-smi reports per-GPU temp directly.
-    if subprocess.run(["which", "nvidia-smi"], capture_output=True).returncode == 0:
+    if shutil.which("nvidia-smi"):
         try:
             r = subprocess.run(
                 ["nvidia-smi", "--query-gpu=temperature.gpu",
@@ -737,7 +739,7 @@ def _parse_lvs_size(s: str) -> int:
 
 def _lvm_thin_pools() -> list[dict]:
     """LVM thin-pool usage as pseudo-disk entries; empty if `lvs` not available."""
-    if subprocess.run(["which", "lvs"], capture_output=True).returncode != 0:
+    if not shutil.which("lvs"):
         return []
     try:
         r = subprocess.run(
@@ -826,16 +828,38 @@ def _enumerate_disks() -> list[dict]:
     return out
 
 
-def _iface_ipv4(name: str | None) -> str | None:
-    if not name:
-        return None
+def _iface_ipv4s(names: list) -> list:
+    """First IPv4 of each interface (None where there isn't one)."""
     try:
-        for addr in psutil.net_if_addrs().get(name, []):
-            if addr.family == socket.AF_INET:
-                return addr.address
+        addrs = psutil.net_if_addrs()
     except Exception:
-        pass
-    return None
+        addrs = {}
+    return [next((a.address for a in addrs.get(n, []) if a.family == socket.AF_INET), None)
+            if n else None for n in names]
+
+
+def _disk_io_totals() -> tuple[int, int] | None:
+    """(read, written) bytes over all block devices, partitions excluded.
+
+    Same total as psutil.disk_io_counters(perdisk=False), which probes
+    sysfs once per device and partition; one directory listing will do.
+    """
+    per = psutil.disk_io_counters(perdisk=True)
+    if not per:
+        return None
+    whole = {d.replace("!", "/") for d in os.listdir("/sys/block")}
+    rd = wr = 0
+    for name, c in per.items():
+        if name in whole:
+            rd += c.read_bytes
+            wr += c.write_bytes
+    return rd, wr
+
+
+def _net_io() -> tuple[int, int, dict]:
+    """(received, sent, per-interface counters) from a single read."""
+    per = psutil.net_io_counters(pernic=True)
+    return sum(c.bytes_recv for c in per.values()), sum(c.bytes_sent for c in per.values()), per
 
 # ── Shared state ─────────────────────────────────────────────────────
 _LOCK = threading.Lock()
@@ -1291,28 +1315,61 @@ def _group_procs(rows: list) -> list:
     return out[:PROC_GROUPS_MAX]
 
 
+# uid -> name. UIDs without an account (every unprivileged container has
+# them) cost a slow NSS miss each, so look names up once and start over
+# every UID_NAMES_TTL_S to notice new or renamed accounts.
+UID_NAMES_TTL_S = 300.0
+_UID_NAMES: dict[int, str] = {}
+_UID_NAMES_AT = 0.0
+
+
+def _uid_name(uid: int) -> str:
+    name = _UID_NAMES.get(uid)
+    if name is None:
+        try:
+            name = pwd.getpwuid(uid).pw_name
+        except KeyError:
+            name = str(uid)
+        _UID_NAMES[uid] = name
+    return name
+
+
 def _compute_top_procs(limit: int = 20) -> list:
+    global _UID_NAMES_AT
+    if time.monotonic() - _UID_NAMES_AT > UID_NAMES_TTL_S:
+        _UID_NAMES.clear()
+        _UID_NAMES_AT = time.monotonic()
     seen: set[int] = set()
     rows: list[dict] = []
-    for p in psutil.process_iter(["pid", "name", "username"]):
-        pid = p.info["pid"]
+    for p in psutil.process_iter():
+        pid = p.pid
         seen.add(pid)
-        cached = _PROC_CACHE.get(pid)
         try:
-            if cached is None:
-                cached = psutil.Process(pid)
-                cached.cpu_percent(interval=None)  # prime; first read is 0
-                _PROC_CACHE[pid] = cached
-                continue
-            cpu = cached.cpu_percent(interval=None)
-            mem = cached.memory_percent()
+            # process_iter() hands back the same object while a process
+            # lives, so its CPU delta carries over. oneshot() lets name and
+            # CPU time share one read of /proc/<pid>/stat.
+            with p.oneshot():
+                if _PROC_CACHE.get(pid) is not p:
+                    p.cpu_percent(interval=None)  # prime; first read is 0
+                    _PROC_CACHE[pid] = p
+                    continue
+                cpu = p.cpu_percent(interval=None)
+                mem = p.memory_percent()
+                try:
+                    name = p.name()
+                except (psutil.AccessDenied, psutil.ZombieProcess):
+                    name = ""
+                try:
+                    user = _uid_name(p.uids().real)
+                except (psutil.AccessDenied, psutil.ZombieProcess):
+                    user = ""
         except (psutil.NoSuchProcess, psutil.AccessDenied):
             _PROC_CACHE.pop(pid, None)
             continue
         rows.append({
             "pid": pid,
-            "name": (p.info["name"] or "")[:24],
-            "user": (p.info["username"] or "")[:10],
+            "name": (name or "")[:24],
+            "user": user[:10],
             "cpu": cpu,
             "mem": mem,
         })
@@ -1362,18 +1419,16 @@ def _fast_loop() -> None:
     cpu_per_win = [collections.deque(maxlen=CPU_WINDOW) for _ in range(cpu_count)]
 
     last_t = time.monotonic()
-    last_io = psutil.net_io_counters(pernic=False)
+    last_rx, last_tx, last_io_per = _net_io()
     try:
-        last_io_per = psutil.net_io_counters(pernic=True)
-    except Exception:
-        last_io_per = {}
-    try:
-        last_dio = psutil.disk_io_counters(perdisk=False)
+        last_dio = _disk_io_totals()
     except Exception:
         last_dio = None
 
     freq_mhz = 0.0
     cpu_temp: float | None = None
+    wan_ip: str | None = None
+    lan_ips: list = []
     tick = 0
 
     nodename = os.uname().nodename
@@ -1391,9 +1446,8 @@ def _fast_loop() -> None:
             for w in cpu_per_win:
                 w.clear()
             try:
-                last_io = psutil.net_io_counters(pernic=False)
-                last_io_per = psutil.net_io_counters(pernic=True)
-                last_dio = psutil.disk_io_counters(perdisk=False)
+                last_rx, last_tx, last_io_per = _net_io()
+                last_dio = _disk_io_totals()
             except Exception as e:
                 print(f"[fast_loop] {e}", flush=True)
             last_t = time.monotonic()
@@ -1417,14 +1471,10 @@ def _fast_loop() -> None:
             disk = psutil.disk_usage("/")
             load1, load5, load15 = os.getloadavg()
 
-            io = psutil.net_io_counters(pernic=False)
-            try:
-                io_per = psutil.net_io_counters(pernic=True)
-            except Exception:
-                io_per = {}
+            io_rx, io_tx, io_per = _net_io()
             dt = max(now - last_t, 1e-3)
-            rx_rate = (io.bytes_recv - last_io.bytes_recv) / dt
-            tx_rate = (io.bytes_sent - last_io.bytes_sent) / dt
+            rx_rate = (io_rx - last_rx) / dt
+            tx_rate = (io_tx - last_tx) / dt
             if rx_rate < 0 or rx_rate > 10 * 1024**3: rx_rate = 0
             if tx_rate < 0 or tx_rate > 10 * 1024**3: tx_rate = 0
 
@@ -1453,10 +1503,10 @@ def _fast_loop() -> None:
             disk_read_rate = 0.0
             disk_write_rate = 0.0
             try:
-                dio = psutil.disk_io_counters(perdisk=False)
+                dio = _disk_io_totals()
                 if last_dio is not None and dio is not None:
-                    disk_read_rate = (dio.read_bytes - last_dio.read_bytes) / dt
-                    disk_write_rate = (dio.write_bytes - last_dio.write_bytes) / dt
+                    disk_read_rate = (dio[0] - last_dio[0]) / dt
+                    disk_write_rate = (dio[1] - last_dio[1]) / dt
                     if disk_read_rate < 0 or disk_read_rate > 10 * 1024**3:
                         disk_read_rate = 0
                     if disk_write_rate < 0 or disk_write_rate > 10 * 1024**3:
@@ -1466,7 +1516,7 @@ def _fast_loop() -> None:
                 pass
 
             last_t = now
-            last_io = io
+            last_rx, last_tx = io_rx, io_tx
             last_io_per = io_per
 
             # Periodically re-resolve interfaces so a new NIC plugged in
@@ -1474,6 +1524,8 @@ def _fast_loop() -> None:
             # picked up without stopping the service.
             if tick % IFACE_REFRESH == 0 and tick > 0:
                 wan_iface, lan_ifaces = _resolve_net_ifaces()
+            if tick % SENSOR_EVERY == 0:         # addresses: once a second
+                wan_ip, *lan_ips = _iface_ipv4s([wan_iface, *lan_ifaces])
 
             # Re-poll disk usage (cheap) every DISK_REFRESH ticks.
             if tick % DISK_REFRESH == 0:
@@ -1537,12 +1589,12 @@ def _fast_loop() -> None:
                     "tx": tx_rate,
                     "wan": {
                         "iface": wan_iface,
-                        "ip": _iface_ipv4(wan_iface),
+                        "ip": wan_ip,
                         "rx": wan_rx, "tx": wan_tx,
                     },
                     "lan": {
                         "ifaces": lan_ifaces,
-                        "ips": [_iface_ipv4(nm) for nm in lan_ifaces],
+                        "ips": list(lan_ips),
                         "rx": lan_rx, "tx": lan_tx,
                     },
                 },
@@ -1589,7 +1641,10 @@ def snapshot() -> dict:
             "temp_c": _GPU_STATE["temp_c"],   # None ⇒ no dedicated sensor
         }
         disks = list(_DISK_LIST)
-    cont_cfg = _get_config().get("containers", {})
+    # _CONFIG is replaced as a whole, never edited in place, so reading
+    # one reference is safe and skips the deep copies of _get_config().
+    cfg = _CONFIG
+    cont_cfg = cfg.get("containers", {})
     with _LOCK:
         # Emit in configured order so the UI list is stable; fall back to
         # whatever state exists for hosts mid-prune.
@@ -1611,7 +1666,7 @@ def snapshot() -> dict:
         "max_per_cycle": cont_cfg.get("max_per_cycle", CONTAINER_DEFAULT_CAP),
         "list":          cont_list,
     }
-    wx_cfg = _get_config().get("weather", {})
+    wx_cfg = cfg.get("weather", {})
     with _LOCK:
         wx = dict(_WEATHER_STATE)
     weather = {
@@ -1644,12 +1699,21 @@ def snapshot() -> dict:
 
 # ── HTTP ─────────────────────────────────────────────────────────────
 class Handler(BaseHTTPRequestHandler):
+    # Keep connections open: the dashboard polls up to 10 times a second,
+    # and HTTP/1.0 costs a new socket and a new thread for every poll.
+    protocol_version = "HTTP/1.1"
+    timeout = 65                         # drop idle connections
+    wbufsize = -1                        # headers + body leave in one write
+    disable_nagle_algorithm = True
+
     def log_message(self, *_):
         pass
 
     def end_headers(self):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Referrer-Policy", "no-referrer")
+        if self.close_connection:
+            self.send_header("Connection", "close")
         super().end_headers()
 
     def _api_guard(self) -> bool:
@@ -1661,6 +1725,8 @@ class Handler(BaseHTTPRequestHandler):
         return False
 
     def do_GET(self):
+        if self.headers.get("Content-Length") or self.headers.get("Transfer-Encoding"):
+            self.close_connection = True     # we never read a GET body
         u = urlsplit(self.path)
         path = u.path
         if path in ("/", "/index.html"):
@@ -1731,6 +1797,9 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_POST(self):
+        # Some refusals below leave the body unread, and leftover bytes would
+        # be parsed as the next request. Writes are rare: always close.
+        self.close_connection = True
         path = urlsplit(self.path).path
         if path != "/api/config":
             self.send_error(404)

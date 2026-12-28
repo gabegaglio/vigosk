@@ -248,10 +248,56 @@ function setProcSort(field) {
 }
 
 // ── DOM helpers ────────────────────────────────────────────────────
+// Element sizes without layout thrash. Reading clientWidth between DOM
+// writes makes the browser lay the page out again each time, so let a
+// ResizeObserver (which runs when layout is already clean) keep the
+// numbers, and only measure directly until its first report.
+const _boxes = new WeakMap();
+function _measure(el) {
+  const p = el.parentElement;
+  return {
+    w: el.clientWidth  || (p && p.clientWidth)  || 0,
+    h: el.clientHeight || (p && p.clientHeight) || 0,
+  };
+}
+const _boxObserver = new ResizeObserver((entries) => {
+  for (const e of entries) _boxes.set(e.target, _measure(e.target));
+});
+function boxOf(el) {
+  const b = _boxes.get(el);
+  if (b) return b;
+  _boxObserver.observe(el);
+  return _measure(el);
+}
+window.__kioskBoxOf = boxOf;
+
+// Where each bar's track sits, for the same reason.
+const _tracks = new WeakMap();
+const _trackObserver = new ResizeObserver((entries) => {
+  for (const e of entries) {
+    const t = e.target;
+    _tracks.set(t, { x: t.getBoundingClientRect().left + t.clientLeft, w: e.contentRect.width });
+  }
+});
+
 function setBar(fillEl, pct) {
   pct = Math.max(0, Math.min(100, pct));
+  if (fillEl._pct === pct) return;
+  const track = fillEl.parentElement, t = _tracks.get(track);
+  if (!t) _trackObserver.observe(track);
+  else if (t.w > 0 && fillEl._track === t) {
+    // The browser paints box edges on whole pixels. If the fill's edge
+    // stays on the pixel it is already heading for, there is nothing to
+    // see, so don't restart a 0.35 s glide of full-rate frames for it.
+    const a = t.x + t.w * fillEl._pct / 100, b = t.x + t.w * pct / 100;
+    const f = b - Math.floor(b);
+    if (Math.round(a) === Math.round(b) && Math.abs(f - 0.5) > 0.05) return;
+  }
+  fillEl._pct = pct;
+  fillEl._track = t;
   fillEl.style.right = (100 - pct) + "%";
 }
+window.__kioskSetBar = setBar;        // layouts.js shares it
 
 function buildCores(n) {
   const root = document.getElementById("cores");
@@ -320,8 +366,7 @@ function computeBrailleDims(el) {
   const fs = parseFloat(cs.fontSize) || 14;
   const charW = fs * 0.6;
   const charH = fs * 1.0;
-  const w = el.clientWidth || el.parentElement.clientWidth;
-  const h = el.clientHeight || el.parentElement.clientHeight;
+  const { w, h } = boxOf(el);
   if (w < 4 || h < 4) return null;
   return {
     cols: Math.max(4, Math.floor(w / charW) - 1),
@@ -334,8 +379,10 @@ function computeBrailleDims(el) {
 // each point's coordinates change between frames — even with
 // transition:d, the curve "wobbled" because every control point was
 // in motion at once. The fix: lay out points at fixed x positions in
-// SVG user space and SCROLL the wrapping <g> left by exactly stepX
-// over one tick. The path itself includes one extra sample to the
+// SVG user space and SCROLL the whole <svg> left by exactly stepX
+// over one tick, inside a wrapper that clips it to the visible box.
+// (It has to be the outer <svg>: Chromium won't run a transform on an
+// inner <g> on the compositor, so that repainted the path at 60 fps.) The path itself includes one extra sample to the
 // left (about to exit) and one to the right (about to enter), so the
 // snap from translateX(-stepX) at the end of frame N back to
 // translateX(0) with the next frame's path is visually identical —
@@ -347,54 +394,74 @@ const SPARK_PX_PER_POINT = 3;          // sample density target
 function _ensureSvgSpark(el) {
   if (el._svg) return el._svg;
   el.textContent = "";
+  // The wrapper clips; the <svg> is the scroll layer. We translateX it
+  // instead of mutating the path so each frame's path is the new shape
+  // and the motion comes from a single compositor animation.
+  const clip = document.createElement("span");
+  clip.className = "spark-clip";
   const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("class", "spark-svg");
+  svg.setAttribute("class", "spark-scroll");
   svg.setAttribute("preserveAspectRatio", "none");
-  // <g> is the scroll layer; we translateX it instead of mutating
-  // the path so each frame's path is the new shape and the motion
-  // comes from a single transform animation.
-  const g = document.createElementNS(SVG_NS, "g");
-  g.setAttribute("class", "spark-scroll");
   const area = document.createElementNS(SVG_NS, "path");
   area.setAttribute("class", "spark-area");
   const line = document.createElementNS(SVG_NS, "path");
   line.setAttribute("class", "spark-line");
-  g.appendChild(area);
-  g.appendChild(line);
-  svg.appendChild(g);
-  el.appendChild(svg);
+  svg.append(area, line);
+  clip.appendChild(svg);
+  el.appendChild(clip);
   el._svg = svg;
-  el._scroll = g;
   el._line = line;
   el._area = area;
   el._w = 0; el._h = 0;
   el._initialized = false;
   el._sig = "";
+  el._data = null;
   return svg;
 }
 
 function _clearSvgSpark(el) {
   if (!el._svg) return;
-  el.removeChild(el._svg);
-  el._svg = null; el._line = null; el._area = null; el._scroll = null;
+  el._svg.parentNode.remove();
+  el._svg = null; el._line = null; el._area = null; el._data = null;
   el._w = 0; el._h = 0; el._initialized = false; el._sig = "";
   el._lastUpdate = 0;
 }
 
+// Slide `el` left by `dist` (a CSS length) over `ms`, restarting from 0.
+// Same motion as snapping an inline transition back and re-arming it,
+// but without the forced synchronous layout that trick needs.
+function glideLeft(el, dist, ms) {
+  const prev = el._glide;
+  el._glide = el.animate(
+    [{ transform: "translateX(0)" }, { transform: "translateX(-" + dist + ")" }],
+    { duration: ms, easing: "linear", fill: "forwards" });
+  if (prev) prev.cancel();
+}
+window.__kioskGlideLeft = glideLeft;
+
+function _sameSamples(a, b) {
+  if (!a || a.length !== b.length) return false;
+  for (let i = a.length - 1; i >= 0; i--) if (a[i] !== b[i]) return false;
+  return true;
+}
+
 function renderLineSpark(el, data, max, version) {
   if (!el || !data || !data.length) return;
-  const w = el.clientWidth || (el.parentElement && el.parentElement.clientWidth) || 0;
-  const h = el.clientHeight || (el.parentElement && el.parentElement.clientHeight) || 0;
+  const { w, h } = boxOf(el);
   if (w < 4 || h < 4) return;
 
   const svg = _ensureSvgSpark(el);
   let dimsChanged = false;
   if (el._w !== w || el._h !== h) {
-    svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
-    svg.setAttribute("width",  String(w));
-    svg.setAttribute("height", String(h));
     el._w = w; el._h = h;
     dimsChanged = true;
+  }
+  // Server-driven history (no version) only changes about once a second.
+  // Identical samples would draw the identical path, so leave it be.
+  if (version == null) {
+    if (!dimsChanged && el._max === max && _sameSamples(el._data, data)) return;
+    el._data = data;
+    el._max = max;
   }
 
   // Visible point count (Nvis), step between points, and the total
@@ -403,6 +470,17 @@ function renderLineSpark(el, data, max, version) {
   const Nvis  = Math.max(8, Math.min(data.length, Math.floor(w / SPARK_PX_PER_POINT)));
   const stepX = w / (Nvis - 1);
   const total = Nvis + 2;
+  if (dimsChanged) {
+    // Whole-pixel overhang on both sides, wide enough for the two
+    // offscreen samples and their stroke.
+    const pad = Math.ceil(stepX) + 2;
+    svg.setAttribute("viewBox", `${-pad} 0 ${w + 2 * pad} ${h}`);
+    svg.style.left  = -pad + "px";
+    svg.style.width = `calc(100% + ${2 * pad}px)`;
+    // Panels size flexibly around their graph, so the wrapper keeps the
+    // proportions a plain <svg> of this size would have.
+    svg.parentNode.style.aspectRatio = `${w} / ${h}`;
+  }
 
   // Pull the most recent `total` samples; if the buffer is shorter
   // (kiosk just started), pad on the LEFT by repeating the oldest
@@ -461,25 +539,17 @@ function renderLineSpark(el, data, max, version) {
   el._line.setAttribute("d", lineD);
   el._area.setAttribute("d", areaD);
 
-  const g = el._scroll;
   const tickMs = (typeof TICK_MS === "number" && TICK_MS > 0) ? TICK_MS : 100;
+  const dist = stepX.toFixed(2) + "px";
 
   if (!el._initialized || dimsChanged) {
-    // First frame on this element (or the container resized) — place
-    // the scroll layer at 0 with no animation, then start the first
-    // glide so the user sees motion immediately rather than a static
+    // First frame on this element (or the container resized) — start the
+    // first glide so the user sees motion immediately rather than a static
     // chart for one tick. Seed _lastUpdate now so the next sample's
     // interval calc has a baseline to subtract from.
-    g.style.transition = "none";
-    g.style.transform  = "translateX(0)";
     el._initialized = true;
     el._lastUpdate = performance.now();
-    // Force the browser to commit the snap before re-arming the
-    // transition; without this, both writes get coalesced and the
-    // transition silently elides.
-    void g.getBoundingClientRect();
-    g.style.transition = "transform " + tickMs + "ms linear";
-    g.style.transform  = "translateX(" + (-stepX).toFixed(2) + "px)";
+    glideLeft(svg, dist, tickMs);
   } else if (dataChanged) {
     // New sample(s) on the right — snap back to translateX(0) with
     // the freshly-computed (left-shifted by 1) path. Visually a no-op
@@ -496,11 +566,7 @@ function renderLineSpark(el, data, max, version) {
     const last = el._lastUpdate || 0;
     const interval = last ? Math.max(50, Math.min(2500, now - last)) : tickMs;
     el._lastUpdate = now;
-    g.style.transition = "none";
-    g.style.transform  = "translateX(0)";
-    void g.getBoundingClientRect();
-    g.style.transition = "transform " + interval.toFixed(0) + "ms linear";
-    g.style.transform  = "translateX(" + (-stepX).toFixed(2) + "px)";
+    glideLeft(svg, dist, Math.round(interval));
   }
   // else: no new data this tick — leave transform alone so the
   // existing animation keeps running. This prevents a 10 Hz client

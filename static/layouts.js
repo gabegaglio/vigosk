@@ -386,7 +386,10 @@ function _gSetArc(arcEl, pct) {
   pct = Math.max(0, Math.min(100, pct));
   const filled = (pct / 100) * GAUGE_CIRCUM;
   const next = filled.toFixed(2) + " " + (GAUGE_CIRCUM - filled).toFixed(2);
-  if (arcEl.getAttribute("stroke-dasharray") !== next) {
+  // The smoothed value creeps by thousandths forever. Under 1/20 of a
+  // unit (~1/20 px) nothing moves, so don't restart the arc's glide.
+  if (arcEl._filled === undefined || Math.abs(arcEl._filled - filled) >= 0.05) {
+    arcEl._filled = filled;
     arcEl.setAttribute("stroke-dasharray", next);
   }
   // Theme-aware tint via class — strokes pull from CSS vars.
@@ -562,7 +565,7 @@ window.layoutOnTick = function (s, sm) {
       const v = per[i] || 0;
       const f = document.getElementById(`g-core-fill-${i}`);
       const p = document.getElementById(`g-core-pct-${i}`);
-      if (f) f.style.right = (100 - Math.max(0, Math.min(100, v))) + "%";
+      if (f) window.__kioskSetBar(f, v);
       if (p) {
         _gSetText(p, v.toFixed(0) + "%");
         if (p._color !== v) {
@@ -789,19 +792,9 @@ function _hmRepaintCells() {
 function _hmAdvanceScroll(snap) {
   for (let i = 0; i < _hmCoreStripEls.length; i++) {
     const strip = _hmCoreStripEls[i];
-    if (!strip._initialized) {
-      strip.style.transition = "none";
-      strip.style.transform  = "translateX(0)";
+    if (snap || !strip._initialized) {
       strip._initialized = true;
-      void strip.getBoundingClientRect();
-      strip.style.transition = "transform " + HM_COMMIT_MS + "ms linear";
-      strip.style.transform  = "translateX(-" + HM_STEP_PCT.toFixed(4) + "%)";
-    } else if (snap) {
-      strip.style.transition = "none";
-      strip.style.transform  = "translateX(0)";
-      void strip.getBoundingClientRect();
-      strip.style.transition = "transform " + HM_COMMIT_MS + "ms linear";
-      strip.style.transform  = "translateX(-" + HM_STEP_PCT.toFixed(4) + "%)";
+      window.__kioskGlideLeft(strip, HM_STEP_PCT.toFixed(4) + "%", HM_COMMIT_MS);
     }
   }
 }
@@ -847,7 +840,7 @@ function _renderBlockSpark(el, data, peakFloor) {
   // guards against accidental re-targeting.
   if (el._svg && el.firstChild) {
     el.innerHTML = "";
-    el._svg = null; el._line = null; el._area = null; el._scroll = null;
+    el._svg = null; el._line = null; el._area = null; el._data = null;
     el._w = 0; el._h = 0; el._initialized = false; el._sig = "";
     el._lastUpdate = 0;
   }
@@ -904,7 +897,7 @@ function _renderBarSpark(el, data, peakFloor, version) {
   // Clear any leftover SVG/text from a previous render path.
   if (el._svg) {
     el.innerHTML = "";
-    el._svg = null; el._line = null; el._area = null; el._scroll = null;
+    el._svg = null; el._line = null; el._area = null; el._data = null;
     el._w = 0; el._h = 0; el._initialized = false; el._sig = "";
     el._lastUpdate = 0;
   }
@@ -924,7 +917,7 @@ function _renderBarSpark(el, data, peakFloor, version) {
     el._spark_is_bars = true;
   }
 
-  const w = el.clientWidth || (el.parentElement && el.parentElement.clientWidth) || 0;
+  const w = window.__kioskBoxOf(el).w;
   if (w < 4) return;
 
   // ~3px per bar matches the line spark's sample density; bigger
@@ -991,24 +984,17 @@ function _renderBarSpark(el, data, peakFloor, version) {
   const tickMs = (typeof TICK_MS === "number" && TICK_MS > 0) ? TICK_MS : 100;
   const root = el._barRoot;
 
+  const dist = stepPct.toFixed(4) + "%";
   if (!el._initialized) {
-    root.style.transition = "none";
-    root.style.transform = "translateX(0)";
     el._initialized = true;
     el._lastUpdate = performance.now();
-    void root.getBoundingClientRect();
-    root.style.transition = "transform " + tickMs + "ms linear";
-    root.style.transform = "translateX(-" + stepPct.toFixed(4) + "%)";
+    window.__kioskGlideLeft(root, dist, tickMs);
   } else if (dataChanged) {
     const now = performance.now();
     const last = el._lastUpdate || 0;
     const interval = last ? Math.max(50, Math.min(2500, now - last)) : tickMs;
     el._lastUpdate = now;
-    root.style.transition = "none";
-    root.style.transform = "translateX(0)";
-    void root.getBoundingClientRect();
-    root.style.transition = "transform " + interval.toFixed(0) + "ms linear";
-    root.style.transform = "translateX(-" + stepPct.toFixed(4) + "%)";
+    window.__kioskGlideLeft(root, dist, Math.round(interval));
   }
 }
 

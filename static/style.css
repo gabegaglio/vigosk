@@ -253,21 +253,26 @@ body {
   display: flex;
   align-items: stretch;
 }
-.spark-svg {
+.spark-svg, .spark-clip {
   display: block;
   width: 100%;
   height: 100%;
   /* Clip the path's offscreen-left and offscreen-right tails — they
-     exist so the wrapping <g> can scroll them in/out of view without
-     visible discontinuity. */
+     exist so the graph can scroll them in/out of view without visible
+     discontinuity. */
   overflow: hidden;
   color: inherit;
 }
-/* Scroll layer — its transform is driven inline from JS (transition
-   duration follows TICK_MS so the scroll velocity always matches the
-   sample arrival rate). will-change hints the compositor to keep the
-   layer on the GPU and avoid relayout on every frame. */
+.spark-clip { position: relative; }
+/* Scroll layer — the whole <svg>, slightly wider than its clip box, is
+   moved by glideLeft() in app.js (duration follows the sample interval so
+   the scroll velocity always matches the arrival rate). It must be the
+   outer <svg>, not an inner <g>, to animate on the compositor. */
 .spark-scroll {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  overflow: hidden;
   will-change: transform;
 }
 .spark-line {
